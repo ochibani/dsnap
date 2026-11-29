@@ -251,7 +251,7 @@ pub fn cli() -> Command {
         .subcommand(Command::new("edit-profile")
                     .alias("edit-prof")
                     .alias("profile")
-                    .about("Edit a snapshot's profile (packages, services, and install commands)")
+                    .about("Edit a snapshot's profile (packages, services, and install/uninstall commands)")
                     .arg(Arg::new("SNAPSHOT")
                          .long("snapshot")
                          .alias("snap")
