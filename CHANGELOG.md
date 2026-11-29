@@ -471,3 +471,9 @@ This file is generated from conventional commit subjects.
 
 - Add python3 to Debian build dependencies
 
+- Document first boot setup
+
+- Create chroot ptmx bind target
+
+- Clean up failed GRUB updates
+
