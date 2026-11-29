@@ -19,11 +19,96 @@ package profile, configuration and GRUB boot target.
 - [Easy installation path](docs/partitioning.md#easy-installation-path)
 - [Hard requirements](docs/partitioning.md#hard-requirements)
 - [Recommended layout](docs/partitioning.md#recommended-layout)
+- [Install from repositories](#install-from-repositories)
 - [First boot setup](#first-boot-setup)
 - [Build from source](#build-from-source)
 - [Build packages](#build-packages)
 - [Command reference](docs/commands.md)
 - [History and credits](#history-and-credits)
+
+<a id="install-from-repositories"></a>
+## Install from repositories
+
+Prebuilt packages are available from third-party repositories. Enabling a
+repository is your responsibility; verify that you trust the repository before
+using these commands. The package is named `distro-snapper` on every system and
+installs the `dsnap` command.
+
+### Fedora (COPR)
+
+The [COPR project](https://copr.fedorainfracloud.org/coprs/ochibani/distro-snapper/)
+publishes a noarch RPM for Fedora.
+
+```sh
+sudo dnf install -y 'dnf-command(copr)'
+sudo dnf -y copr enable ochibani/distro-snapper
+sudo dnf install -y distro-snapper
+```
+
+### Arch Linux (openSUSE OBS)
+
+The [OBS project](https://build.opensuse.org/project/show/home:distro-snapper)
+publishes an x86_64 package for Arch. Import the signing key and add the
+repository:
+
+```sh
+sudo pacman -S --needed curl gnupg
+sudo curl -fsSL \
+  https://download.opensuse.org/repositories/home:/distro-snapper/Arch/x86_64/home_distro-snapper_Arch.key \
+  -o /etc/pacman.d/distro-snapper.key
+sudo pacman-key --add /etc/pacman.d/distro-snapper.key
+sudo pacman-key --lsign-key BE6A1CA9DFDFD43BCC47FCFD34B3C325EA5BBEA0
+if ! grep -q '^\[home_distro-snapper_Arch\]' /etc/pacman.conf; then
+  sudo tee -a /etc/pacman.conf >/dev/null <<'EOF'
+
+[home_distro-snapper_Arch]
+SigLevel = Optional TrustedOnly
+Server = https://download.opensuse.org/repositories/home:/distro-snapper/Arch/x86_64
+EOF
+fi
+sudo pacman -Sy
+sudo pacman -S --needed python-anytree
+pkg=$(curl -fsSL --retry 3 \
+  https://api.opensuse.org/public/build/home:distro-snapper/Arch/x86_64/distro-snapper/ \
+  | grep -o 'distro-snapper-[0-9][^"]*-x86_64\.pkg\.tar\.zst' | head -n 1)
+test -n "$pkg"
+sudo pacman -U --noconfirm \
+  "https://api.opensuse.org/public/build/home:distro-snapper/Arch/x86_64/distro-snapper/${pkg}"
+```
+
+The package is fetched from the OBS API origin so the package and its detached
+signature come from the same build; mirrors can lag the repository metadata.
+
+### Debian 13 (openSUSE OBS)
+
+The [OBS package](https://build.opensuse.org/package/show/home:distro-snapper/distro-snapper)
+publishes an amd64 package for Debian 13 (`trixie`). Add the signed repository:
+
+```sh
+sudo apt install -y --no-install-recommends curl gnupg ca-certificates
+sudo install -d -m 0755 /etc/apt/keyrings
+curl -fsSL \
+  https://download.opensuse.org/repositories/home:/distro-snapper/Debian_13/Release.key \
+  | sudo gpg --batch --yes --dearmor -o /etc/apt/keyrings/distro-snapper.gpg
+sudo chmod 0644 /etc/apt/keyrings/distro-snapper.gpg
+printf '%s\n' 'deb [arch=amd64 signed-by=/etc/apt/keyrings/distro-snapper.gpg] https://download.opensuse.org/repositories/home:/distro-snapper/Debian_13/ ./' \
+  | sudo tee /etc/apt/sources.list.d/distro-snapper.list >/dev/null
+sudo apt update
+debfile=$(curl -fsSL --retry 3 \
+  https://api.opensuse.org/public/build/home:distro-snapper/Debian_13/x86_64/distro-snapper/ \
+  | grep -o 'distro-snapper_[0-9][^"]*_amd64\.deb' | head -n 1)
+test -n "$debfile"
+curl -fsSL --retry 3 -o /tmp/distro-snapper.deb \
+  "https://api.opensuse.org/public/build/home:distro-snapper/Debian_13/x86_64/distro-snapper/${debfile}"
+sudo apt install -y --no-install-recommends /tmp/distro-snapper.deb
+rm -f /tmp/distro-snapper.deb
+```
+
+The direct OBS API download avoids mirrors serving a package older than the
+repository metadata. If an older package named `dsnap` is installed, remove it
+first; both packages install `/usr/bin/dsnap`.
+
+Then continue with [first boot setup](#first-boot-setup).
 
 <a id="first-boot-setup"></a>
 ## First boot setup

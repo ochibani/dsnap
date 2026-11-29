@@ -20,11 +20,94 @@
 - [مسار التثبيت السهل](partitioning.md#easy-installation-path)
 - [المتطلبات الأساسية](partitioning.md#hard-requirements)
 - [التخطيط الموصى به](partitioning.md#recommended-layout)
+- [التثبيت من المستودعات](#install-from-repositories)
 - [إعداد أول إقلاع](#first-boot-setup)
 - [البناء من المصدر](#build-from-source)
 - [بناء الحزم](#build-packages)
 - [مرجع الأوامر](commands.md)
 - [التاريخ والإسناد](#التاريخ-والإسناد)
+
+<a id="install-from-repositories"></a>
+## التثبيت من المستودعات
+
+تتوفر حزم مبنية مسبقًا من مستودعات طرف ثالث. إضافة مستودع تقع على عاتقك؛
+تحقق من ثقتك بالمستودع قبل استخدام هذه الأوامر. تُسمى الحزمة `distro-snapper`
+على كل الأنظمة، وهي تثبّت الأمر `dsnap`.
+
+### Fedora (COPR)
+
+ينشر [مشروع COPR](https://copr.fedorainfracloud.org/coprs/ochibani/distro-snapper/)
+حزمة RPM لا تعتمد على معمارية معينة لـ Fedora.
+
+```sh
+sudo dnf install -y 'dnf-command(copr)'
+sudo dnf -y copr enable ochibani/distro-snapper
+sudo dnf install -y distro-snapper
+```
+
+### Arch Linux (openSUSE OBS)
+
+ينشر [مشروع OBS](https://build.opensuse.org/project/show/home:distro-snapper)
+حزمة x86_64 لـ Arch. استورد مفتاح التوقيع وأضف المستودع:
+
+```sh
+sudo pacman -S --needed curl gnupg
+sudo curl -fsSL \
+  https://download.opensuse.org/repositories/home:/distro-snapper/Arch/x86_64/home_distro-snapper_Arch.key \
+  -o /etc/pacman.d/distro-snapper.key
+sudo pacman-key --add /etc/pacman.d/distro-snapper.key
+sudo pacman-key --lsign-key BE6A1CA9DFDFD43BCC47FCFD34B3C325EA5BBEA0
+if ! grep -q '^\[home_distro-snapper_Arch\]' /etc/pacman.conf; then
+  sudo tee -a /etc/pacman.conf >/dev/null <<'EOF'
+
+[home_distro-snapper_Arch]
+SigLevel = Optional TrustedOnly
+Server = https://download.opensuse.org/repositories/home:/distro-snapper/Arch/x86_64
+EOF
+fi
+sudo pacman -Sy
+sudo pacman -S --needed python-anytree
+pkg=$(curl -fsSL --retry 3 \
+  https://api.opensuse.org/public/build/home:distro-snapper/Arch/x86_64/distro-snapper/ \
+  | grep -o 'distro-snapper-[0-9][^"]*-x86_64\.pkg\.tar\.zst' | head -n 1)
+test -n "$pkg"
+sudo pacman -U --noconfirm \
+  "https://api.opensuse.org/public/build/home:distro-snapper/Arch/x86_64/distro-snapper/${pkg}"
+```
+
+تُجلب الحزمة من أصل OBS API حتى تأتي الحزمة وتوقيعها المنفصل من البناء نفسه؛
+قد تتأخر المرايا عن بيانات المستودع.
+
+### Debian 13 (openSUSE OBS)
+
+ينشر [حزمة OBS](https://build.opensuse.org/package/show/home:distro-snapper/distro-snapper)
+حزمة amd64 لـ Debian 13 (`trixie`). أضف المستودع المُوقّع:
+
+```sh
+sudo apt install -y --no-install-recommends curl gnupg ca-certificates
+sudo install -d -m 0755 /etc/apt/keyrings
+curl -fsSL \
+  https://download.opensuse.org/repositories/home:/distro-snapper/Debian_13/Release.key \
+  | sudo gpg --batch --yes --dearmor -o /etc/apt/keyrings/distro-snapper.gpg
+sudo chmod 0644 /etc/apt/keyrings/distro-snapper.gpg
+printf '%s\n' 'deb [arch=amd64 signed-by=/etc/apt/keyrings/distro-snapper.gpg] https://download.opensuse.org/repositories/home:/distro-snapper/Debian_13/ ./' \
+  | sudo tee /etc/apt/sources.list.d/distro-snapper.list >/dev/null
+sudo apt update
+debfile=$(curl -fsSL --retry 3 \
+  https://api.opensuse.org/public/build/home:distro-snapper/Debian_13/x86_64/distro-snapper/ \
+  | grep -o 'distro-snapper_[0-9][^"]*_amd64\.deb' | head -n 1)
+test -n "$debfile"
+curl -fsSL --retry 3 -o /tmp/distro-snapper.deb \
+  "https://api.opensuse.org/public/build/home:distro-snapper/Debian_13/x86_64/distro-snapper/${debfile}"
+sudo apt install -y --no-install-recommends /tmp/distro-snapper.deb
+rm -f /tmp/distro-snapper.deb
+```
+
+يتجنب التنزيل المباشر من OBS API المرايا التي قد تقدم حزمة أقدم من بيانات
+المستودع. إذا كانت حزمة قديمة باسم `dsnap` مثبّتة، فأزلها أولًا؛ كلتا الحزمتين
+تثبّتان `/usr/bin/dsnap`.
+
+ثم تابع [إعداد أول إقلاع](#first-boot-setup).
 
 <a id="first-boot-setup"></a>
 ## إعداد أول إقلاع
