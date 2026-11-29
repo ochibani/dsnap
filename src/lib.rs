@@ -4198,13 +4198,13 @@ pub fn remove_dir_content(dir_path: &str) -> Result<(), Error> {
     Ok(())
 }
 
-// Copy recursively, using reflinks when supported, and make sure the copy
-// actually succeeded: cp fails partially, so only its exit status tells
-// whether every file made it to the destination.
+// Copy recursively with metadata preserved, using reflinks when supported,
+// and make sure the copy actually succeeded: cp fails partially, so only its
+// exit status tells whether every file made it to the destination.
 pub fn cp_reflink(src: impl AsRef<str>, dst: impl AsRef<str>) -> Result<(), Error> {
     let src = src.as_ref();
     let dst = dst.as_ref();
-    let output = Command::new("cp").args(["-r", "--reflink=auto"])
+    let output = Command::new("cp").args(["-a", "--reflink=auto"])
                                    .arg(src)
                                    .arg(dst)
                                    .output()?;
@@ -4217,12 +4217,12 @@ pub fn cp_reflink(src: impl AsRef<str>, dst: impl AsRef<str>) -> Result<(), Erro
     Ok(())
 }
 
-// Copy recursively without clobbering existing files, using reflinks when
-// supported, and make sure the copy actually succeeded.
+// Copy recursively with metadata preserved and without clobbering existing
+// files, using reflinks when supported, and make sure the copy succeeded.
 pub fn cp_reflink_no_clobber(src: impl AsRef<str>, dst: impl AsRef<str>) -> Result<(), Error> {
     let src = src.as_ref();
     let dst = dst.as_ref();
-    let output = Command::new("cp").args(["-n", "-r", "--reflink=auto"])
+    let output = Command::new("cp").args(["-a", "-n", "--reflink=auto"])
                                    .arg(src)
                                    .arg(dst)
                                    .output()?;

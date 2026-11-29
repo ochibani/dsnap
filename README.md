@@ -270,7 +270,7 @@ The Debian packaging files live in `packaging/debian`. Copy them to `debian/`
 before building:
 
 ```sh
-cp -r packaging/debian debian
+cp -a packaging/debian debian
 dpkg-buildpackage -us -uc -b
 rm -rf debian
 ```

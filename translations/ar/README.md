@@ -264,7 +264,7 @@ rpmbuild -ba packaging/rpm/distro-snapper.spec
 توجد ملفات التغليف في `packaging/debian`. انسخها إلى `debian/` قبل البناء:
 
 ```sh
-cp -r packaging/debian debian
+cp -a packaging/debian debian
 dpkg-buildpackage -us -uc -b
 rm -rf debian
 ```

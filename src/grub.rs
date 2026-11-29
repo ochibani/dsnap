@@ -371,7 +371,7 @@ pub fn switch_tmp(snapshot: &str, secondary: bool, reset: bool) -> Result<String
     let source_dep = get_tmp();
     let source_grub = get_grub(&source_dep)?;
     let target_dep = get_aux_tmp(source_dep.to_string(), secondary);
-    let excode = Command::new("cp").args(["-r", "--reflink=auto"])
+    let excode = Command::new("cp").args(["-a", "--reflink=auto"])
                       .arg(format!("/.snapshots/rootfs/snapshot-{}/boot/{}", target_dep,grub))
                       .arg(format!("{}", boot.path().to_string_lossy()))
                       .status()?;
