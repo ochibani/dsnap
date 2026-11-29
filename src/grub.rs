@@ -59,9 +59,12 @@ fn replace_snapshot_prefix(content: &str, from: &str, to: &str) -> String {
 
 fn replace_snapshot_paths(content: &str, from: &str, to: &str) -> String {
     let mut result = content.to_string();
-    for kind in ["boot", "etc", "var", "rootfs"] {
-        let from_path = format!("@.snapshots_linux/{}/snapshot-{}", kind, from);
-        let to_path = format!("@.snapshots_linux/{}/snapshot-{}", kind, to);
+    for (kind, prefix) in [("boot", "boot"),
+                           ("etc", "etc"),
+                           ("var", "var"),
+                           ("rootfs", "snapshot")] {
+        let from_path = format!("@.snapshots_linux/{}/{}-{}", kind, prefix, from);
+        let to_path = format!("@.snapshots_linux/{}/{}-{}", kind, prefix, to);
         result = replace_snapshot_prefix(&result, &from_path, &to_path);
     }
     // Snapshot 0 keeps the pre-fstab-setup top-level subvolume names. When it
