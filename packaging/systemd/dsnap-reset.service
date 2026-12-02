@@ -1,0 +1,14 @@
+[Unit]
+Description=Finish dsnap reset
+Documentation=man:dsnap(8)
+ConditionPathExists=/etc/dsnap/reset
+After=local-fs.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/dsnap/reset
+ExecStart=/usr/bin/dsnap del -q -n -s ${SNAPSHOT}
+ExecStopPost=/usr/bin/rm -f /etc/dsnap/reset /etc/systemd/system/multi-user.target.wants/dsnap-reset.service
+
+[Install]
+WantedBy=multi-user.target
