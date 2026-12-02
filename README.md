@@ -6,7 +6,7 @@
 
 **Distro Snapper** is a Rust command-line tool for managing
 immutable, tree-shaped Btrfs snapshots on Linux. Each snapshot can keep its own
-package profile, configuration and GRUB boot target.
+package profile and configuration.
 
 > **Experimental project.** Distro Snapper is under active development.
 > Snapshot layouts, command behavior, safety checks and package integration may
