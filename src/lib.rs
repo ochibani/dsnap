@@ -4235,12 +4235,10 @@ pub fn cp_reflink_no_clobber(src: impl AsRef<str>, dst: impl AsRef<str>) -> Resu
     Ok(())
 }
 
-// Arch does not ship rc-local in its systemd package. Write a one-shot unit
-// into the new deployment so the old snapshot is removed after reboot instead.
-#[cfg(feature = "pacman")]
+// Write a one-shot unit into the new deployment so the old snapshot is
+// removed after reboot instead of relying on rc.local.
 const RESET_UNIT: &str = include_str!("../packaging/systemd/dsnap-reset.service");
 
-#[cfg(feature = "pacman")]
 fn schedule_reset_hook(deployment: &str, snapshot: &str) -> Result<(), Error> {
     let etc = format!("/.snapshots/etc/etc-{}", deployment);
     let dsnap = format!("{}/dsnap", etc);
@@ -4271,36 +4269,13 @@ pub fn reset() -> Result<(), Error> {
         let tree = fstree()?;
         let snapshots = return_children(&tree, "root")?;
 
-        // Prepare the base snapshot. Arch does not ship rc-local, so only the
-        // Debian and Fedora path injects the post-reboot deletion there.
+        // Prepare the base snapshot
         prepare("0")?;
-        #[cfg(not(feature = "pacman"))]
-        {
-            copy("/.snapshots/rootfs/snapshot-chr0/etc/rc.local", "/.snapshots/rootfs/snapshot-chr0/etc/rc.local.bak")?;
-            let start = "#!/bin/sh";
-            let del_snap = format!("/usr/bin/dsnap del -q -n -s {}", current_snapshot);
-            let cp_rc = "cp /etc/rc.local.bak /etc/rc.local";
-            let mut file = OpenOptions::new().truncate(true)
-                                             .read(true)
-                                             .write(true)
-                                             .open("/.snapshots/rootfs/snapshot-chr0/etc/rc.local")?;
-            let new_content = format!("{}\n{}\n{}\nexit 0", start,del_snap,cp_rc);
-            file.write_all(new_content.as_bytes())?;
-        }
         post_transactions("0")?;
 
         // Deploy the base snapshot and remove all the other snapshots
-        if let Ok(_deployed) = deploy("0", false, true) {
-            #[cfg(feature = "pacman")]
-            schedule_reset_hook(&_deployed, &current_snapshot)?;
-
-            // Reverse rc.local
-            #[cfg(not(feature = "pacman"))]
-            {
-                prepare("0")?;
-                copy("/.snapshots/rootfs/snapshot-chr0/etc/rc.local.bak", "/.snapshots/rootfs/snapshot-chr0/etc/rc.local")?;
-                post_transactions("0")?;
-            }
+        if let Ok(deployed) = deploy("0", false, true) {
+            schedule_reset_hook(&deployed, &current_snapshot)?;
             for snapshot in snapshots {
                 // Delete snapshot if exist
                 if Path::new(&format!("/.snapshots/rootfs/snapshot-{}", snapshot)).try_exists()?
