@@ -101,6 +101,137 @@ UUID=ROOT /srv btrfs subvol=@srv_linux,compress=zstd:1 0 0
 UUID=EFI /boot/efi vfat umask=0077 0 2
 ```
 
+<a id="manual-setup-without-dinstaller"></a>
+## Manual setup without dinstaller
+
+The packages and a source build install the `dsnap` binary, systemd units,
+manpages and shell completions. They do not create the snapshot state under
+`/.snapshots/dsnap`, `/usr/share/dsnap/snap`, `/etc/dsnap/dsnap.conf` or
+`/etc/dsnap/profile`. Packaged builds only create the empty key and profile
+directories under `/etc/dsnap`.
+
+This section creates those files by hand. It assumes the Btrfs layout from
+[Hard requirements](#hard-requirements) is already in place:
+`@.snapshots_linux` is mounted at `/.snapshots`, and a base snapshot exists at
+`/.snapshots/rootfs/snapshot-0`. dinstaller creates the subvolumes, the base
+snapshot and the files below together; without it, set up the subvolumes and
+base snapshot first. Run the commands as root.
+
+```sh
+# Directories. Packaged builds already create the /etc/dsnap subdirectories;
+# create them too when installing from source.
+install -d -m 755 /.snapshots/dsnap
+install -d -m 700 /.snapshots/dsnap/root
+install -d -m 1777 /.snapshots/dsnap/tmp
+install -d -m 755 /.snapshots/dsnap/snapshots
+install -d -m 755 /.snapshots/dsnap/export
+install -d -m 755 /etc/dsnap
+install -d -m 755 /etc/dsnap/profiles.d
+install -d -m 755 /etc/dsnap/profile-keys
+install -d -m 755 /etc/dsnap/export-keys
+install -d -m 755 /usr/share/dsnap
+install -d -m 755 /usr/share/dsnap/profiles
+
+# Snapshot 0 is the base tree.
+printf '0\n' > /usr/share/dsnap/snap
+
+# UUID of the Btrfs partition that holds the snapshot subvolumes.
+ROOT_PART=$(findmnt -n -v -o SOURCE /)
+blkid -s UUID -o value "$ROOT_PART" > /.snapshots/dsnap/part
+
+# Snapshot tree (anytree dictionary): a root node with snapshot 0.
+printf "{'name': 'root', 'children': [{'name': '0'}]}\n" \
+  > /.snapshots/dsnap/fstree
+
+# Last update state and the next-boot deployment record.
+printf '0\n%s\n' "$(date)" > /.snapshots/dsnap/upstate
+: > /.snapshots/dsnap/deploy-tmp
+
+# Compatibility symlink expected by dsnap and the packaging.
+ln -sfn /.snapshots/dsnap /var/lib/dsnap
+```
+
+The root snapshot is immutable, so `/root` and `/tmp` need writable
+locations. Add these lines to `/etc/fstab` and mount them:
+
+```fstab
+/.snapshots/dsnap/root /root none bind 0 0
+/.snapshots/dsnap/tmp  /tmp  none bind 0 0
+```
+
+```sh
+mount -a
+```
+
+### `/etc/dsnap/dsnap.conf`
+
+Optional; when it is missing, dsnap uses `aur=False`, an empty
+`mutable_dirs` and `mutable_dirs_shared=var`. The format is `key::value`,
+with `#` starting a comment. The installer writes:
+
+```ini
+# dsnap configuration for this snapshot (key::value, '#' starts a comment)
+
+# Path prefixes kept writable with a private store for each snapshot, under
+# /.snapshots/mutable_dirs/snapshot-<N>/. Comma separated; empty by default.
+mutable_dirs::
+
+# Path prefixes kept writable and shared by all snapshots, under
+# /.snapshots/mutable_dirs/. Comma separated; defaults to var.
+mutable_dirs_shared::var
+
+# Enable AUR package support for this snapshot (True/False).
+# Only used on Arch-family systems that use paru.
+aur::False
+```
+
+Set `aur::True` only when `paru` is installed in the snapshot and an `aur`
+user exists there. Otherwise package upgrades are refused before any AUR
+command runs.
+
+### `/etc/dsnap/profile`
+
+The package profile for the base snapshot. `[system-packages]` lists the
+packages that belong to the base system; dsnap holds them against removal and
+autoremoval. Keep all sections present even when they are empty. Lines
+starting with `#` are preserved when dsnap updates the file.
+
+```ini
+# dsnap profile for this snapshot.
+
+# Packages belonging to the base system.
+[system-packages]
+bash
+btrfs-progs
+coreutils
+
+# Additional packages installed with this profile.
+[profile-packages]
+
+# Services that must stay enabled.
+[enable-services]
+
+# Setup commands run after packages and enable-services are applied.
+[install-commands]
+
+# Cleanup commands run when this profile is uninstalled.
+[uninstall-commands]
+```
+
+Fill `[system-packages]` from the explicitly installed packages on the
+current system:
+
+```sh
+# Arch
+pacman -Qetq
+# Debian / Ubuntu
+apt-mark showmanual
+# Fedora
+dnf repoquery -C --userinstalled --qf='%{name}\n'
+```
+
+Then continue with [first boot setup](../README.md#first-boot-setup).
+
 <a id="shared-mutable-directories"></a>
 ## Shared mutable directories
 

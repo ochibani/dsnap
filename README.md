@@ -17,6 +17,7 @@ package profile and configuration.
 ## Quick links
 
 - [Easy installation path](docs/partitioning.md#easy-installation-path)
+- [Manual setup without dinstaller](docs/partitioning.md#manual-setup-without-dinstaller)
 - [Hard requirements](docs/partitioning.md#hard-requirements)
 - [Recommended layout](docs/partitioning.md#recommended-layout)
 - [Install from repositories](#install-from-repositories)
@@ -117,6 +118,12 @@ On a freshly installed system, initialize the first working tree before doing
 any other snapshot work. The installer leaves the base deployment in place;
 `dsnap` needs to create the first usable tree from it and select that tree for
 the next boot.
+
+If dsnap was not installed with dinstaller, create the state files described in
+[Manual setup without dinstaller](docs/partitioning.md#manual-setup-without-dinstaller)
+first. The packages install the `dsnap` binary, units and manpages, but not
+`/etc/dsnap/dsnap.conf`, `/etc/dsnap/profile` or the state under
+`/.snapshots/dsnap`.
 
 Run these commands once as root:
 
