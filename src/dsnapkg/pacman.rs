@@ -9,15 +9,58 @@ use configparser::ini::{Ini, WriteOptions};
 use rustix::path::Arg;
 use std::fs::{File, metadata, OpenOptions, read_dir};
 use std::io::{Error, ErrorKind, Read, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 use tempfile::TempDir;
 use users::get_user_by_name;
 use users::os::unix::UserExt;
 
+// AUR helpers are run as the "aur" user inside the target snapshot, so both
+// paru and that user must be present before AUR support can work.
+pub fn aur_usable(snapshot: &str) -> bool {
+    let root = format!("/.snapshots/rootfs/snapshot-{}", snapshot);
+    let paru = ["usr/bin/paru", "usr/local/bin/paru", "bin/paru", "sbin/paru"]
+        .iter()
+        .any(|path| {
+            metadata(format!("{}/{}", root, path))
+                .map(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+                .unwrap_or(false)
+        });
+    if !paru {
+        return false;
+    }
+    // The live /etc is the separate etc-N subvolume, which is not always
+    // mounted under the rootfs snapshot path.
+    std::fs::read_to_string(format!("/.snapshots/etc/etc-{}/passwd", snapshot))
+        .map(|passwd| passwd.lines().any(|line| {
+            let fields: Vec<&str> = line.split(':').collect();
+            let shell = fields.get(6).copied().unwrap_or("/bin/sh");
+            fields.first().copied() == Some("aur")
+                && !shell.is_empty()
+                && shell != "/bin/false"
+                && shell != "/usr/bin/false"
+                && !shell.ends_with("nologin")
+        }))
+        .unwrap_or(false)
+}
+
+pub fn ensure_aur_usable(snapshot: &str) -> Result<(), Error> {
+    if aur_usable(snapshot) {
+        Ok(())
+    } else {
+        Err(Error::new(ErrorKind::Unsupported,
+                       format!("Cannot enable AUR for snapshot {}: paru must be installed and usable by the 'aur' user.", snapshot)))
+    }
+}
+
 // Check if AUR is setup right
 pub fn aur_check(snapshot: &str) -> Result<bool, Error> {
-    Ok(snapshot_config(snapshot)?.aur)
+    let config = snapshot_config(snapshot)?;
+    if config.aur {
+        ensure_aur_usable(snapshot)?;
+    }
+    Ok(config.aur)
 }
 
 // Noninteractive update

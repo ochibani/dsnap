@@ -4462,8 +4462,29 @@ pub fn snapshot_config_edit(snapshot: &str) -> Result<(), Error> {
     } else {
         // Edit dsnap config
         prepare(snapshot)?;
-        run_editor(&format!("/.snapshots/rootfs/snapshot-chr{}/etc/dsnap/dsnap.conf",
-                            snapshot))?;
+        let path = format!("/.snapshots/rootfs/snapshot-chr{}/etc/dsnap/dsnap.conf", snapshot);
+        run_editor(&path)?;
+
+        // Reject aur::True before committing when paru cannot run in the
+        // target snapshot.
+        #[cfg(feature = "pacman")]
+        {
+            let valid = SnapshotConfig::load_path(&path)
+                .and_then(|config| {
+                    if config.aur {
+                        ensure_aur_usable(snapshot)
+                    } else {
+                        Ok(())
+                    }
+                });
+            if let Err(err) = valid {
+                let teardown = hollow_teardown(snapshot);
+                let cleanup = chr_delete(snapshot);
+                teardown?;
+                cleanup?;
+                return Err(err);
+            }
+        }
 
         // Commit the edit to etc-N and clean up the chroot, otherwise the
         // edit is silently discarded by the next prepare()
@@ -4503,10 +4524,9 @@ impl SnapshotConfig {
              .collect()
     }
 
-    pub fn load(snapshot: &str) -> Result<Self, Error> {
+    fn load_path(path: &str) -> Result<Self, Error> {
         let mut config = Self::default();
-        let path = format!("/.snapshots/etc/etc-{}/dsnap/dsnap.conf", snapshot);
-        let file = match File::open(&path) {
+        let file = match File::open(path) {
             Ok(file) => file,
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(config),
             Err(e) => return Err(e),
@@ -4535,6 +4555,11 @@ impl SnapshotConfig {
             }
         }
         Ok(config)
+    }
+
+    pub fn load(snapshot: &str) -> Result<Self, Error> {
+        let path = format!("/.snapshots/etc/etc-{}/dsnap/dsnap.conf", snapshot);
+        Self::load_path(&path)
     }
 }
 
