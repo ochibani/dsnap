@@ -477,3 +477,21 @@ This file is generated from conventional commit subjects.
 
 - Clean up failed GRUB updates
 
+- Rewrite deployed boot etc and var paths
+
+- Document installing from COPR and OBS repositories
+
+- Mention uninstall commands in edit-profile help
+
+- Preserve metadata in recursive copies
+
+- Finish reset without rc-local on arch
+
+- Use native reset hook on all distros
+
+- Require paru before enabling AUR
+
+- Document manual dsnap setup
+
+- Remove executable bit from cargo metadata
+
