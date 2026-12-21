@@ -77,25 +77,42 @@ pub fn bootstrap(snapshot: &str) -> Result<(), Error> {
     Ok(())
 }
 
+// Copy one cache directory between snapshots when it exists.
+fn copy_cache_dir(from_root: &str, to_root: &str) -> Result<(), Error> {
+    for cache in ["var/cache/dnf", "var/cache/libdnf5"] {
+        let source = format!("{}/{}", from_root, cache);
+        if !Path::new(&source).try_exists()? {
+            continue;
+        }
+        let dest = format!("{}/{}", to_root, cache);
+        std::fs::create_dir_all(&dest)?;
+        cp_reflink_no_clobber(format!("{}/.", source), dest)?;
+    }
+    Ok(())
+}
+
 // Copy cache of downloaded packages to shared
 pub fn cache_copy(snapshot: &str, prepare: bool) -> Result<(), Error> {
     let tmp = get_tmp();
     if prepare {
         // Populate the chroot cache from the deployed snapshot's cache
-        cp_reflink_no_clobber(format!("/.snapshots/rootfs/snapshot-{}/var/cache/dnf/.", tmp),
-                   format!("/.snapshots/rootfs/snapshot-chr{}/var/cache/dnf", snapshot))?;
+        copy_cache_dir(&format!("/.snapshots/rootfs/snapshot-{}", tmp),
+                       &format!("/.snapshots/rootfs/snapshot-chr{}", snapshot))?;
     } else {
         // Persist the chroot cache back to the deployed snapshot
-        cp_reflink_no_clobber(format!("/.snapshots/rootfs/snapshot-chr{}/var/cache/dnf/.", snapshot),
-                   format!("/.snapshots/rootfs/snapshot-{}/var/cache/dnf", tmp))?;
+        copy_cache_dir(&format!("/.snapshots/rootfs/snapshot-chr{}", snapshot),
+                       &format!("/.snapshots/rootfs/snapshot-{}", tmp))?;
     }
     Ok(())
 }
 
 // Clean dnf cache
 pub fn clean_cache(snapshot: &str) -> Result<(), Error> {
-    if Path::new(&format!("/.snapshots/rootfs/snapshot-chr{}/var/cache/dnf", snapshot)).try_exists()? {
-        remove_dir_content(&format!("/.snapshots/rootfs/snapshot-chr{}/var/cache/dnf", snapshot))?;
+    for cache in ["var/cache/dnf", "var/cache/libdnf5"] {
+        let dir = format!("/.snapshots/rootfs/snapshot-chr{}/{}", snapshot, cache);
+        if Path::new(&dir).try_exists()? {
+            remove_dir_content(&dir)?;
+        }
     }
     Ok(())
 }
@@ -473,8 +490,8 @@ pub fn system_config(snapshot: &str, profconf: &Ini) -> Result<(), Error> {
 pub fn tree_sync_helper(s_f: &str, s_t: &str, chr: &str) -> Result<(), Error>  {
     cp_reflink(format!("/.snapshots/etc/etc-{}/.", s_f),
                format!("/.snapshots/rootfs/snapshot-{}{}/etc", chr,s_t))?;
-    cp_reflink_no_clobber(format!("/.snapshots/rootfs/snapshot-{}/var/cache/dnf/.", s_f),
-               format!("/.snapshots/rootfs/snapshot-{}{}/var/cache/dnf", chr,s_t))?;
+    copy_cache_dir(&format!("/.snapshots/rootfs/snapshot-{}", s_f),
+                   &format!("/.snapshots/rootfs/snapshot-{}{}", chr,s_t))?;
     // Profile reconciliation only applies to the chroot flow; the live
     // post-sync targets the deployed slot, where neither profile path of
     // check_profile exists (snapshot-chr{tmp} is never created there)

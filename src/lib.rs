@@ -999,6 +999,61 @@ pub fn dsnap_mounts(i: &str, chr: &str) -> nix::Result<()> {
         mount(Some(source.as_str()), target.as_str(), Some(file_system),
               MsFlags::MS_BIND, None::<&str>)?;
     }
+    // grub2-mkconfig resolves the mounted root/boot device via its /dev node.
+    // Bind only those block devices into the private /dev directory.
+    let mut block_devices: Vec<String> = Vec::new();
+    if let Ok(mounts) = read_to_string("/proc/mounts") {
+        for line in mounts.lines() {
+            let mut fields = line.split_whitespace();
+            let source = fields.next().unwrap_or("");
+            let mountpoint = fields.next().unwrap_or("");
+            if (mountpoint == "/" || mountpoint == "/boot")
+                && source.starts_with("/dev/")
+                && Path::new(source).exists() {
+                block_devices.push(source.to_string());
+            }
+        }
+    }
+    if let Ok(part) = get_part() {
+        if Path::new(&part).exists() {
+            block_devices.push(part);
+        }
+    }
+    block_devices.sort();
+    block_devices.dedup();
+    for device in block_devices {
+        let rel = device.strip_prefix("/dev/").unwrap_or(device.trim_start_matches('/'));
+        let target = format!("{}/{}", dev_path, rel);
+        if let Some(parent) = Path::new(&target).parent() {
+            DirBuilder::new().recursive(true).create(parent)
+                             .map_err(|e| nix::errno::Errno::from_i32(e.raw_os_error().unwrap_or(5)))?;
+        }
+        if !Path::new(&target).exists() {
+            File::create(&target)
+                 .map_err(|e| nix::errno::Errno::from_i32(e.raw_os_error().unwrap_or(5)))?;
+        }
+        mount(Some(device.as_str()), target.as_str(), Some(file_system),
+              MsFlags::MS_BIND, None::<&str>)?;
+    }
+    // grub2-mkconfig checks /dev/disk/by-uuid to decide whether to write a
+    // UUID-based root= parameter instead of a kernel device name. Expose the
+    // read-only symlink directories for the block devices bound above.
+    for dir in ["/dev/disk/by-uuid", "/dev/disk/by-partuuid"] {
+        if Path::new(dir).is_dir() {
+            let target = format!("{}/{}", dev_path, dir.trim_start_matches("/dev/"));
+            if let Some(parent) = Path::new(&target).parent() {
+                DirBuilder::new().recursive(true).create(parent)
+                                 .map_err(|e| nix::errno::Errno::from_i32(e.raw_os_error().unwrap_or(5)))?;
+            }
+            if !Path::new(&target).exists() {
+                DirBuilder::new().recursive(true).create(&target)
+                                 .map_err(|e| nix::errno::Errno::from_i32(e.raw_os_error().unwrap_or(5)))?;
+            }
+            mount(Some(dir), target.as_str(), Some(file_system),
+                  MsFlags::MS_BIND | MsFlags::MS_SLAVE, None::<&str>)?;
+            let _ = remount_read_only(&target, MsFlags::MS_NOSUID | MsFlags::MS_NOEXEC);
+        }
+    }
     // Prevent new device nodes and remounts from inside the chroot. Some
     // kernels reject read-only remounts of shared binds, so keep this
     // best-effort and report the missed hardening instead of aborting.

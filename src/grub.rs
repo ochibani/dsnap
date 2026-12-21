@@ -153,6 +153,64 @@ fn is_menuentry_start(line: &str) -> bool {
     !trimmed.starts_with('#') && trimmed.starts_with("menuentry")
 }
 
+// Fedora/RHEL GRUB configurations delegate menu generation to the blscfg
+// command and contain no embedded 10_linux menuentry to reuse for recovery.
+fn is_bls_config(config: &str) -> bool {
+    config.contains("insmod blscfg")
+        || config.lines().any(|line| line.trim() == "blscfg")
+}
+
+// Rewrite deployment slot paths in boot configuration files inside the chroot.
+fn rewrite_chroot_boot_paths(root: &str, chr_dep: &str, source_dep: &str,
+                             target_dep: &str) -> Result<(), Error> {
+    let rewrite = |content: &str| -> String {
+        let mut out = replace_snapshot_paths(content, chr_dep, target_dep);
+        out = replace_snapshot_paths(&out, source_dep, target_dep);
+        out.replace(&format!("snapshot-{}", chr_dep),
+                    &format!("snapshot-{}", target_dep))
+    };
+    for rel in ["/etc/kernel/cmdline", "/etc/default/grub"] {
+        let path = format!("{}{}", root, rel);
+        if Path::new(&path).is_file() {
+            let content = read_to_string(&path)?;
+            let updated = rewrite(&content);
+            if updated != content {
+                atomic_write(Path::new(&path), &updated)?;
+            }
+        }
+    }
+    let entries = format!("{}/boot/loader/entries", root);
+    if Path::new(&entries).is_dir() {
+        for entry in std::fs::read_dir(&entries)? {
+            let path = entry?.path();
+            if path.extension().and_then(|ext| ext.to_str()) == Some("conf") {
+                let content = read_to_string(&path)?;
+                let updated = rewrite(&content);
+                if updated != content {
+                    atomic_write(&path, &updated)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn set_grubenv_blsdir(root: &str, grub: &str, blsdir: &str) -> Result<(), Error> {
+    let env_rel = format!("/boot/{}/grubenv", grub);
+    if !Path::new(&format!("{}{}", root, env_rel)).is_file() {
+        return Ok(());
+    }
+    for program in ["/usr/bin/grub2-editenv", "/usr/sbin/grub2-editenv",
+                    "/usr/bin/grub-editenv", "/usr/sbin/grub-editenv"] {
+        if Path::new(&format!("{}{}", root, program)).exists() {
+            let assignment = format!("blsdir={}", blsdir);
+            chroot_command(root, program, &[&env_rel, "set", &assignment])?;
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
 fn extract_first_menuentry(config: &str) -> Result<String, Error> {
     let mut in_section = false;
     let mut started = false;
@@ -165,6 +223,9 @@ fn extract_first_menuentry(config: &str) -> Result<String, Error> {
                 in_section = true;
             }
             continue;
+        }
+        if line.contains("END /etc/grub.d/10_linux") {
+            break;
         }
         if !started {
             if is_menuentry_start(line) {
@@ -294,15 +355,15 @@ pub fn delete_old_grub_files(grub: &str) -> Result<(), Error> {
 
 // Get Grub path
 pub fn get_grub(snapshot: &str) -> Result<String, Error> {
-    let boot_dir = format!("/.snapshots/boot/boot-{}", snapshot);
+    let boot_base = format!("/.snapshots/boot/boot-{}", snapshot);
     let mut grub_dirs: Vec<String> = Vec::new();
-    for entry in WalkDir::new(boot_dir) {
+    for entry in WalkDir::new(&boot_base) {
         let entry = entry.map_err(|e| Error::new(ErrorKind::Other, e.to_string()))?;
         if entry.file_type().is_dir() {
             if let Some(dir_path) = entry.path().file_name() {
                 if dir_path == "grub" || dir_path == "grub2" {
                     let rel = entry.path()
-                        .strip_prefix(format!("/.snapshots/boot/boot-{}", snapshot))
+                        .strip_prefix(&boot_base)
                         .map_err(|e| Error::new(ErrorKind::Other, e.to_string()))?
                         .to_string_lossy()
                         .into_owned();
@@ -311,7 +372,15 @@ pub fn get_grub(snapshot: &str) -> Result<String, Error> {
             }
         }
     }
-    grub_dirs.sort();
+    // Prefer the directory that actually holds grub.cfg (Fedora uses grub2;
+    // an empty grub directory left by packaging/scripts must not shadow it).
+    grub_dirs.sort_by(|a, b| {
+        let a_has_cfg = Path::new(&boot_base).join(a).join("grub.cfg").is_file();
+        let b_has_cfg = Path::new(&boot_base).join(b).join("grub.cfg").is_file();
+        b_has_cfg.cmp(&a_has_cfg)
+            .then_with(|| b.ends_with("grub2").cmp(&a.ends_with("grub2")))
+            .then_with(|| a.cmp(b))
+    });
     grub_dirs.into_iter().next().ok_or_else(|| {
         Error::new(ErrorKind::NotFound,
                     format!("Could not find grub directory for snapshot {}.", snapshot))
@@ -340,6 +409,10 @@ pub fn switch_recovery_tmp(snapshot: &str, target_snapshot: &str) -> Result<(), 
     };
     let mut source_cfg = String::new();
     sfile.read_to_string(&mut source_cfg)?;
+    if is_bls_config(&source_cfg) {
+        // BLS configs have no embedded 10_linux menuentry to append.
+        return Ok(());
+    }
     let gconf = extract_first_menuentry(&source_cfg)?;
 
     // Remove old recovery entries before appending the current one.
@@ -380,6 +453,25 @@ pub fn switch_tmp(snapshot: &str, secondary: bool, reset: bool) -> Result<String
                               "Failed to copy the GRUB image to the boot partition."));
     }
 
+    // Fedora boots from BLS snippets under @boot_linux/loader/entries, which
+    // live outside the grub directory. Keep them in sync with the deployed
+    // rootfs snapshot.
+    let loader_src = format!("/.snapshots/rootfs/snapshot-{}/boot/loader", target_dep);
+    if Path::new(&loader_src).is_dir() {
+        let loader_dst = boot.path().join("loader");
+        if loader_dst.exists() {
+            std::fs::remove_dir_all(&loader_dst)?;
+        }
+        let loader_status = Command::new("cp").args(["-a", "--reflink=auto"])
+                                           .arg(&loader_src)
+                                           .arg(&loader_dst)
+                                           .status()?;
+        if !loader_status.success() {
+            return Err(Error::new(ErrorKind::Other,
+                                  "Failed to copy the loader entries to the boot partition."));
+        }
+    }
+
     // Update fstab for new deployment
     let fstab_file = format!("/.snapshots/rootfs/snapshot-{}/etc/fstab", target_dep);
     // Read the contents of the file into a string
@@ -390,40 +482,44 @@ pub fn switch_tmp(snapshot: &str, secondary: bool, reset: bool) -> Result<String
     // Write the modified contents back to the file
     atomic_write(Path::new(&fstab_file), &modified_rootfs_contents)?;
 
-    // Recovery GRUB configurations
+    // Recovery GRUB configurations. BLS configurations have no embedded
+    // 10_linux menuentry to copy, and the BLS snippets already include the
+    // distribution rescue entry, so skip the Debian-style recovery entry.
+    let src_file_path = format!("/.snapshots/rootfs/snapshot-{}/boot/{}/grub.cfg", source_dep, source_grub);
+    let mut source_cfg = String::new();
+    File::open(&src_file_path)?.read_to_string(&mut source_cfg)?;
+    let bls = is_bls_config(&source_cfg);
+    let recovery_entry = if bls { None } else { Some(extract_first_menuentry(&source_cfg)?) };
     if !reset {
-        for boot_location in [&boot.path().to_string_lossy()] {
-            // Get old grub configurations
-            let grub_path = format!("{}/{}/grub.cfg", boot_location, grub);
-            let src_file_path = format!("/.snapshots/rootfs/snapshot-{}/boot/{}/grub.cfg", source_dep,source_grub);
-            let mut sfile = File::open(&src_file_path)?;
-            let mut source_cfg = String::new();
-            sfile.read_to_string(&mut source_cfg)?;
-            let gconf = extract_first_menuentry(&source_cfg)?;
-
-            let mut contents = String::new();
-            File::open(&grub_path)?.read_to_string(&mut contents)?;
-            let mut cfg = remove_recovery_entries(&contents);
-            cfg.push_str(&format!("\n\n{}", &gconf));
-            atomic_write(Path::new(&grub_path), &cfg)?;
-
-            // Add recovery mode
-            if Path::new(&format!("/.snapshots/rootfs/snapshot-{}", rec_tmp)).try_exists()? {
-                let updated_line = replace_menuentry_title(&gconf, RECOVERY_TITLE);
-
-                // Change recovery tmp
-                let gconf = replace_snapshot_paths(&updated_line, &source_dep, &rec_tmp);
+        if let Some(gconf) = recovery_entry {
+            for boot_location in [&boot.path().to_string_lossy()] {
+                // Get old grub configurations
+                let grub_path = format!("{}/{}/grub.cfg", boot_location, grub);
 
                 let mut contents = String::new();
                 File::open(&grub_path)?.read_to_string(&mut contents)?;
                 let mut cfg = remove_recovery_entries(&contents);
                 cfg.push_str(&format!("\n\n{}", &gconf));
                 atomic_write(Path::new(&grub_path), &cfg)?;
-            } else {
-                deploy_recovery(snapshot)?;
+
+                // Add recovery mode
+                if Path::new(&format!("/.snapshots/rootfs/snapshot-{}", rec_tmp)).try_exists()? {
+                    let updated_line = replace_menuentry_title(&gconf, RECOVERY_TITLE);
+
+                    // Change recovery tmp
+                    let gconf = replace_snapshot_paths(&updated_line, &source_dep, &rec_tmp);
+
+                    let mut contents = String::new();
+                    File::open(&grub_path)?.read_to_string(&mut contents)?;
+                    let mut cfg = remove_recovery_entries(&contents);
+                    cfg.push_str(&format!("\n\n{}", &gconf));
+                    atomic_write(Path::new(&grub_path), &cfg)?;
+                } else {
+                    deploy_recovery(snapshot)?;
+                }
             }
         }
-    } else {
+    } else if !bls {
         deploy_recovery(snapshot)?;
     }
 
@@ -458,8 +554,8 @@ pub fn update_boot(snapshot: &str, secondary: bool) -> Result<(), Error> {
 
     } else {
         // Get tmp
-        let tmp = get_tmp();
-        let tmp = get_aux_tmp(tmp, secondary);
+        let source_dep = get_tmp();
+        let tmp = get_aux_tmp(source_dep.clone(), secondary);
 
         // Partition path
         let part = get_part()?;
@@ -499,10 +595,13 @@ pub fn update_boot(snapshot: &str, secondary: bool) -> Result<(), Error> {
             };
             chroot_command(&root, mkconfig, &[&part, "-o", &boot_cfg])?;
 
-            // Apply the same two substitutions the previous sed commands made.
+            // Rewrite snapshot paths in the generated GRUB configuration.
+            let chr_dep = format!("chr{}", snapshot);
             let cfg_path = format!("{}{}", root, boot_cfg);
             let mut cfg = read_to_string(&cfg_path)?;
-            cfg = cfg.replace(&format!("snapshot-chr{}", snapshot),
+            cfg = replace_snapshot_paths(&cfg, &chr_dep, &tmp);
+            cfg = replace_snapshot_paths(&cfg, &source_dep, &tmp);
+            cfg = cfg.replace(&format!("snapshot-{}", chr_dep),
                               &format!("snapshot-{}", tmp));
             let distro_name = detect_distro::distro_name(snapshot);
             if !distro_name.is_empty() {
@@ -510,6 +609,11 @@ pub fn update_boot(snapshot: &str, secondary: bool) -> Result<(), Error> {
                 cfg = cfg.replacen(&distro_name, &labelled, 1);
             }
             atomic_write(Path::new(&cfg_path), &cfg)?;
+
+            // Fedora-style BLS entries, /etc/kernel/cmdline and the grubenv
+            // blsdir are not part of grub.cfg, so update them as well.
+            rewrite_chroot_boot_paths(&root, &chr_dep, &source_dep, &tmp)?;
+            set_grubenv_blsdir(&root, &grub, "/@boot_linux/loader/entries")?;
 
             // Finish the update
             post_transactions(snapshot)?;

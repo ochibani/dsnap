@@ -1,4 +1,4 @@
-use libbtrfs::subvolume::{new, remove, set_default_subvol, set_readonly, snapshot};
+use libbtrfs::subvolume::{new, remove, set_readonly, snapshot};
 use std::cmp::Reverse;
 use std::io::{Error, ErrorKind};
 use std::process::Command;
@@ -67,9 +67,23 @@ fn nested_subvolumes(pathname: &str) -> Result<Vec<String>, Error> {
     Ok(nested)
 }
 
-// Set default subvolume
+// Set default subvolume.
+//
+// libbtrfs 0.0.12 reads the subvolume ID from an immutable local in
+// get_subvol_id(); release builds are allowed to assume that value never
+// changes, so the ioctl is issued with id 0 and resets the default to the
+// filesystem root (ID 5). Use btrfs-progs, which is already required by the
+// nested-subvolume cleanup above, instead.
 pub fn set_default(subvol: &str) -> Result<(), Error> {
-    set_default_subvol(subvol)?;
+    let output = Command::new("btrfs")
+        .args(["subvolume", "set-default", subvol])
+        .output()?;
+    if !output.status.success() {
+        return Err(Error::new(
+            ErrorKind::Other,
+            format!("Failed to set default subvolume {}: {}",
+                    subvol, String::from_utf8_lossy(&output.stderr).trim())));
+    }
     Ok(())
 }
 
