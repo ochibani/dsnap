@@ -26,6 +26,9 @@ sddm
 # Services that must stay enabled.
 [enable-services]
 
+sddm.service
+NetworkManager.service
+
 # Setup commands run after packages and enable-services are applied.
 [install-commands]
 

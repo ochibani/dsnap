@@ -54,6 +54,9 @@ vlc
 # Services that must stay enabled.
 [enable-services]
 
+lightdm.service
+NetworkManager.service
+
 # Setup commands run after packages and enable-services are applied.
 [install-commands]
 
