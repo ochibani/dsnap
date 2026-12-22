@@ -363,14 +363,12 @@ pub fn run_chroot(root: &str, program: &str, args: &[&str]) -> Result<(), Error>
     Ok(())
 }
 
-// A configured EDITOR must be an absolute path that resolves to a root-owned
-// executable in trusted directories. This prevents PATH lookup or a user-owned
-// editor from running with dsnap's root privileges.
-fn trusted_editor_path(program: &str) -> Option<PathBuf> {
-    if !program.starts_with('/') {
-        return None;
-    }
-    let canonical = std::fs::canonicalize(program).ok()?;
+// A configured EDITOR must resolve to a root-owned executable in trusted
+// directories. Absolute paths are checked directly. Bare command names are
+// searched only in fixed system directories, never through PATH, so a
+// user-owned editor cannot run with dsnap's root privileges.
+fn trusted_editor_file(path: &Path) -> Option<PathBuf> {
+    let canonical = std::fs::canonicalize(path).ok()?;
     let meta = symlink_metadata(&canonical).ok()?;
     if !meta.file_type().is_file() || meta.uid() != 0
         || meta.mode() & 0o022 != 0 || meta.mode() & 0o111 == 0 {
@@ -385,9 +383,27 @@ fn trusted_editor_path(program: &str) -> Option<PathBuf> {
     Some(canonical)
 }
 
+fn trusted_editor_path(program: &str, allow_bare_name: bool) -> Option<PathBuf> {
+    if program.starts_with('/') {
+        return trusted_editor_file(Path::new(program));
+    }
+    if !allow_bare_name || program.contains('/') {
+        return None;
+    }
+    const TRUSTED_EDITOR_DIRS: [&str; 6] = [
+        "/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin",
+    ];
+    for dir in TRUSTED_EDITOR_DIRS {
+        if let Some(path) = trusted_editor_file(&Path::new(dir).join(program)) {
+            return Some(path);
+        }
+    }
+    None
+}
+
 // Launch the configured editor without shell expansion. EDITOR may contain
 // arguments, but metacharacters are treated as literal path text.
-fn run_editor(path: &str) -> Result<(), Error> {
+fn run_editor(path: &str, allow_bare_name: bool) -> Result<(), Error> {
     let editor = std::env::var("EDITOR").unwrap_or_default();
     let candidates: Vec<String> = if editor.trim().is_empty() {
         ["nano", "vi", "vim", "nvim", "micro"].iter().map(|s| s.to_string()).collect()
@@ -398,7 +414,7 @@ fn run_editor(path: &str) -> Result<(), Error> {
     for candidate in candidates {
         let mut parts = candidate.split_whitespace();
         let Some(program) = parts.next() else { continue; };
-        let Some(program) = trusted_editor_path(program) else { continue; };
+        let Some(program) = trusted_editor_path(program, allow_bare_name) else { continue; };
         let mut command = Command::new(program);
         command.args(parts).arg(path);
         match command.status() {
@@ -711,7 +727,7 @@ const SECCOMP_SET_MODE_FILTER: libc::c_ulong = 1;
 const SECCOMP_RET_KILL_PROCESS: u32 = 0x8000_0000;
 const SECCOMP_RET_ALLOW: u32 = 0x7fff_0000;
 const BPF_LD_W_ABS: u16 = 0x20;
-const BPF_JEQ_K: u16 = 0x10;
+const BPF_JEQ_K: u16 = 0x15;
 const BPF_JSET_K: u16 = 0x45;
 const BPF_RET_K: u16 = 0x06;
 #[cfg(target_arch = "x86_64")]
@@ -869,15 +885,15 @@ fn install_chroot_seccomp() -> Result<(), Error> {
 
     let mut filter = Vec::with_capacity(6 + blocked.len() * 3 + 1);
     // Reject syscalls from an ABI other than the one dsnap was built for.
-    filter.push(SockFilter { code: BPF_LD_W_ABS, jt: 0, jf: 0, k: 0 });
+    filter.push(SockFilter { code: BPF_LD_W_ABS, jt: 0, jf: 0, k: 4 });
     filter.push(SockFilter { code: BPF_JEQ_K, jt: 1, jf: 0, k: arch });
     filter.push(SockFilter { code: BPF_RET_K, jt: 0, jf: 0, k: SECCOMP_RET_KILL_PROCESS });
     // Reject x32 syscalls on x86_64; the x32 bit can bypass number checks.
-    filter.push(SockFilter { code: BPF_LD_W_ABS, jt: 0, jf: 0, k: 4 });
+    filter.push(SockFilter { code: BPF_LD_W_ABS, jt: 0, jf: 0, k: 0 });
     filter.push(SockFilter { code: BPF_JSET_K, jt: 0, jf: 1, k: X32_SYSCALL_BIT });
     filter.push(SockFilter { code: BPF_RET_K, jt: 0, jf: 0, k: SECCOMP_RET_KILL_PROCESS });
     for nr in blocked {
-        filter.push(SockFilter { code: BPF_LD_W_ABS, jt: 0, jf: 0, k: 4 });
+        filter.push(SockFilter { code: BPF_LD_W_ABS, jt: 0, jf: 0, k: 0 });
         filter.push(SockFilter { code: BPF_JEQ_K, jt: 0, jf: 1, k: nr as u32 });
         filter.push(SockFilter { code: BPF_RET_K, jt: 0, jf: 0, k: SECCOMP_RET_KILL_PROCESS });
     }
@@ -1111,6 +1127,15 @@ pub fn dsnap_mounts(i: &str, chr: &str) -> nix::Result<()> {
               Some("efivarfs"), MsFlags::MS_BIND | MsFlags::MS_REC | MsFlags::MS_SLAVE, None::<&str>)?;
     }
 
+    Ok(())
+}
+
+// Mount the host resolver configuration into a prepared chroot. This must run
+// after the chroot's /etc has been populated: copying into a directory that
+// already has the resolv.conf bind mount would overwrite the live file.
+pub fn dsnap_mount_resolv(snapshot_path: &str) -> nix::Result<()> {
+    #[cfg(feature = "btrfs")]
+    let file_system = "btrfs";
     // Mount /etc/resolv.conf
     if Path::new(&format!("{}/etc/resolv.conf", snapshot_path)).try_exists().map_err(|e| nix::errno::Errno::from_i32(e.raw_os_error().unwrap_or(5)))? {
         mount(Some("/etc/resolv.conf"), format!("{}/etc/resolv.conf", snapshot_path).as_str(),
@@ -1471,6 +1496,8 @@ pub fn check_update() -> Result<(), Error> {
 
 // Clean chroot mount directories for a snapshot
 pub fn chr_delete(snapshot: &str) -> Result<(), Error> {
+    let snapshot_path = format!("/.snapshots/rootfs/snapshot-chr{}", snapshot);
+    let _ = unmount_private_pacman_db(&snapshot_path);
     // Path to mount directories
     let chr_path = vec!["boot", "etc", "var"];
     for path in chr_path {
@@ -1483,9 +1510,6 @@ pub fn chr_delete(snapshot: &str) -> Result<(), Error> {
             delete_subvolume(&format!("/.snapshots/{}/{}-chr{}", path,path,snapshot))?;
         }
     }
-
-    // Path to snapshot mount directory
-    let snapshot_path = format!("/.snapshots/rootfs/snapshot-chr{}", snapshot);
 
     // Delete snapshot subvolume
     if Path::new(&snapshot_path).try_exists()? {
@@ -2058,6 +2082,16 @@ pub fn deploy(snapshot: &str, secondary: bool, reset: bool) -> Result<String, Er
                                                        .read(true)
                                                        .open(format!("/.snapshots/rootfs/snapshot-{}/etc/fstab", tmp))?;
                 fstab_file.write_all(format!("{}\n", fstab).as_bytes())?;
+                if mount_path.trim().trim_matches('/') == "var" {
+                    let private_db = format!("/.snapshots/var/var-{}/lib/pacman", tmp);
+                    DirBuilder::new().recursive(true).create(&private_db)?;
+                    let fstab = format!("{} /var/lib/pacman none defaults,bind 0 0", private_db);
+                    let mut fstab_file = OpenOptions::new().append(true)
+                                                           .create(true)
+                                                           .read(true)
+                                                           .open(format!("/.snapshots/rootfs/snapshot-{}/etc/fstab", tmp))?;
+                    fstab_file.write_all(format!("{}\n", fstab).as_bytes())?;
+                }
             }
         }
 
@@ -2226,6 +2260,16 @@ pub fn deploy_recovery(snapshot: &str) -> Result<(), Error> {
                                                    .read(true)
                                                    .open(format!("/.snapshots/rootfs/snapshot-{}/etc/fstab", tmp))?;
             fstab_file.write_all(format!("{}\n", fstab).as_bytes())?;
+            if mount_path.trim().trim_matches('/') == "var" {
+                let private_db = format!("/.snapshots/var/var-{}/lib/pacman", tmp);
+                DirBuilder::new().recursive(true).create(&private_db)?;
+                let fstab = format!("{} /var/lib/pacman none defaults,bind 0 0", private_db);
+                let mut fstab_file = OpenOptions::new().append(true)
+                                                       .create(true)
+                                                       .read(true)
+                                                       .open(format!("/.snapshots/rootfs/snapshot-{}/etc/fstab", tmp))?;
+                fstab_file.write_all(format!("{}\n", fstab).as_bytes())?;
+            }
         }
     }
 
@@ -2372,7 +2416,7 @@ pub fn export(snapshot: &str, dest: &str, signing_key: &str) -> Result<(), Error
         // spaces and shell metacharacters survive. pipefail is used so a
         // failed btrfs send is not silently ignored when zstd succeeds.
         let excode = Command::new("bash").arg("-o").arg("pipefail").arg("-c")
-                       .arg("sudo btrfs send \"/.snapshots/rootfs/snapshot-$1\" | zstd -o \"$2/snapshot-$1.$3.zst\"")
+                       .arg("sudo btrfs send \"/.snapshots/rootfs/snapshot-$1\" | zstd -f -o \"$2/snapshot-$1.$3.zst\"")
                        .arg("bash")
                        .arg(snapshot)
                        .arg(dest)
@@ -2825,6 +2869,7 @@ pub fn import(snapshot: i32, path: &str, desc: &str, tmp_dir: &TempDir, allow_un
                                                         }
                                                     }).filter(|dir| !dir.trim().is_empty()).collect()})
                                                     .unwrap_or_else(|| Vec::new());
+        let shared_var = has_shared_var(&mutable_dirs_shared);
         if !mutable_dirs.is_empty() {
             // Clean old mutable_dirs
             if Path::new(&format!("/.snapshots/mutable_dirs/snapshot-{}", snapshot)).try_exists()? {
@@ -2881,8 +2926,15 @@ pub fn import(snapshot: i32, path: &str, desc: &str, tmp_dir: &TempDir, allow_un
                    format!("/.snapshots/rootfs/snapshot-chr{}/boot", snapshot))?;
         cp_reflink(format!("/.snapshots/etc/etc-chr{}/.", snapshot),
                    format!("/.snapshots/rootfs/snapshot-chr{}/etc", snapshot))?;
-        cp_reflink(format!("/.snapshots/var/var-chr{}/.", snapshot),
-                   format!("/.snapshots/rootfs/snapshot-chr{}/var", snapshot))?;
+        let var_chr = format!("/.snapshots/var/var-chr{}", snapshot);
+        if shared_var {
+            let snapshot_chr = format!("/.snapshots/rootfs/snapshot-chr{}", snapshot);
+            copy_var_without_pacman_db(&var_chr, &format!("{}/var", snapshot_chr))?;
+            setup_private_pacman_db(&snapshot_chr, &var_chr)?;
+        } else {
+            cp_reflink(format!("{}/.", var_chr),
+                       format!("/.snapshots/rootfs/snapshot-chr{}/var", snapshot))?;
+        }
 
         // Copy dsnap related configurations
         if Path::new("/etc/systemd").try_exists()? {
@@ -2898,6 +2950,8 @@ pub fn import(snapshot: i32, path: &str, desc: &str, tmp_dir: &TempDir, allow_un
             return Err(Error::new(ErrorKind::NotFound,
                                   "/usr/bin/dsnap doesn't exist."));
         }
+
+        dsnap_mount_resolv(&format!("/.snapshots/rootfs/snapshot-chr{}", snapshot))?;
 
         // Copy from chroot directory back to read only snapshot directory
         if post_transactions(&format!("{}", snapshot)).is_err() {
@@ -3008,6 +3062,7 @@ pub fn import_base(path: &str, tmp_dir: &TempDir, allow_unverified: bool) -> Res
                                                         }
                                                     }).filter(|dir| !dir.trim().is_empty()).collect()})
                                                     .unwrap_or_else(|| Vec::new());
+        let shared_var = has_shared_var(&mutable_dirs_shared);
         if !mutable_dirs.is_empty() {
             // Clean old mutable_dirs
             if Path::new("/.snapshots/mutable_dirs/snapshot-0").try_exists()? {
@@ -3064,8 +3119,15 @@ pub fn import_base(path: &str, tmp_dir: &TempDir, allow_unverified: bool) -> Res
                    "/.snapshots/rootfs/snapshot-chr0/boot")?;
         cp_reflink("/.snapshots/etc/etc-chr0/.",
                    "/.snapshots/rootfs/snapshot-chr0/etc")?;
-        cp_reflink("/.snapshots/var/var-chr0/.",
-                   "/.snapshots/rootfs/snapshot-chr0/var")?;
+        let var_chr = "/.snapshots/var/var-chr0";
+        if shared_var {
+            let snapshot_chr = "/.snapshots/rootfs/snapshot-chr0";
+            copy_var_without_pacman_db(var_chr, &format!("{}/var", snapshot_chr))?;
+            setup_private_pacman_db(snapshot_chr, var_chr)?;
+        } else {
+            cp_reflink("/.snapshots/var/var-chr0/.",
+                       "/.snapshots/rootfs/snapshot-chr0/var")?;
+        }
 
         // Copy dsnap related configurations
         if Path::new("/etc/systemd").try_exists()? {
@@ -3082,6 +3144,7 @@ pub fn import_base(path: &str, tmp_dir: &TempDir, allow_unverified: bool) -> Res
                                   "/usr/bin/dsnap doesn't exist."));
         }
 
+        dsnap_mount_resolv("/.snapshots/rootfs/snapshot-chr0")?;
         Ok(snapshot)
     } else {
         return Err(Error::new(ErrorKind::Interrupted,
@@ -3226,15 +3289,6 @@ fn install_profile(snapshot: &str, profile: &str, force: bool, secondary: bool,
                                   "Please install distro-snapper-profiles package.".to_string()));
         }
 
-        // Read presets section in configuration file
-        #[cfg(feature = "pacman")]
-        if profconf.sections().contains(&"presets".to_string()) {
-            if !aur_check(snapshot)? {
-                return Err(Error::new(ErrorKind::Unsupported,
-                                      "Please enable AUR.".to_string()));
-            }
-        }
-
         // Read packages section in configuration file
         if profconf.sections().contains(&"profile-packages".to_string()) {
             let section = profconf.get_map_ref().get("profile-packages")
@@ -3269,8 +3323,7 @@ fn install_profile(snapshot: &str, profile: &str, force: bool, secondary: bool,
         // Ignore empty file
         if !profconf.sections().contains(&"profile-packages".to_string()) &&
             !profconf.sections().contains(&"enable-services".to_string()) &&
-            !profconf.sections().contains(&"install-commands".to_string()) &&
-            !(cfg!(feature = "pacman") && profconf.sections().contains(&"presets".to_string()))
+            !profconf.sections().contains(&"install-commands".to_string())
         {
             return Err(Error::new(ErrorKind::InvalidInput,
                                   "The profile is empty or invalid.".to_string()));
@@ -3334,15 +3387,6 @@ fn install_profile_live(snapshot: &str,profile: &str, force: bool, user_profile:
                                   "Please install distro-snapper-profiles package.".to_string()));
         }
 
-        // Read presets section in configuration file
-        #[cfg(feature = "pacman")]
-        if profconf.sections().contains(&"presets".to_string()) {
-            if !aur_check(snapshot)? {
-                return Err(Error::new(ErrorKind::Unsupported,
-                                      "Please enable AUR.".to_string()));
-            }
-        }
-
         // Read packages section in configuration file
         if profconf.sections().contains(&"profile-packages".to_string()) {
             let section = profconf.get_map_ref().get("profile-packages")
@@ -3377,8 +3421,7 @@ fn install_profile_live(snapshot: &str,profile: &str, force: bool, user_profile:
         // Ignore empty file
         if !profconf.sections().contains(&"profile-packages".to_string()) &&
             !profconf.sections().contains(&"enable-services".to_string()) &&
-            !profconf.sections().contains(&"install-commands".to_string()) &&
-            !(cfg!(feature = "pacman") && profconf.sections().contains(&"presets".to_string()))
+            !profconf.sections().contains(&"install-commands".to_string())
         {
             return Err(Error::new(ErrorKind::InvalidInput,
                                   "The profile is empty or invalid.".to_string()));
@@ -3519,7 +3562,7 @@ fn path_is_mounted_or_under(path: &Path) -> Result<bool, Error> {
 
 // Return if package installed in snapshot
 pub fn is_pkg_installed(snapshot: &str, pkg: &str) -> Result<bool, Error> {
-    Ok(pkg_list(snapshot, "")?.contains(&pkg.to_string()))
+    Ok(pkg_list(snapshot, "chr")?.contains(&pkg.to_string()))
 }
 
 // Check if system packages is locked
@@ -3635,8 +3678,9 @@ pub fn live_unlock() -> Result<(), Error> {
     dsnap_mounts(&tmp, "")?;
     let run = chroot_in(&format!("/.snapshots/rootfs/snapshot-{}", tmp));
     // Umount even when the shell could not be started, otherwise the
-    // mounts leak
-    dsnap_umounts(&tmp, "")?;
+    // mounts leak. Live-root binds do not have a separate resolv.conf mount,
+    // so tolerant teardown must accept EINVAL/ENOENT here.
+    dsnap_umounts_quiet(&tmp, "")?;
     run.map(|_| ())
 }
 
@@ -3707,6 +3751,10 @@ pub fn post_transactions(snapshot: &str) -> Result<(), Error> {
                         true)?;
     }
 
+    // Umount the private package database before the shared /var bind.
+    let snapshot_chr = format!("/.snapshots/rootfs/snapshot-chr{}", snapshot);
+    unmount_private_pacman_db(&snapshot_chr)?;
+
     // Umount in reverse order
     dsnap_umounts(snapshot, "chr")?;
 
@@ -3765,6 +3813,7 @@ fn hollow_teardown(snapshot: &str) -> Result<(), Error> {
     // Unwind the chroot mounts prepare() created (resolv, sys, proc, ..., self-bind).
     // Some may have been detached with the live-root bind above.
     dsnap_umounts_quiet(snapshot, "chr")?;
+    unmount_private_pacman_db(&chr_path)?;
     // Umount the mutable_dirs binds prepare() mounted into the chroot;
     // dsnap_umounts() does not know about them
     let options = snapshot_config_get(snapshot);
@@ -3827,6 +3876,70 @@ pub fn posttrans(snapshot: &str) -> Result<(), Error> {
     Ok(())
 }
 
+// True when the shared mutable-directory list contains /var.
+fn has_shared_var(mutable_dirs_shared: &[&str]) -> bool {
+    mutable_dirs_shared.iter()
+        .any(|path| path.trim().trim_matches('/') == "var")
+}
+
+// Copy a snapshot /var tree into the shared /var store without copying the
+// private package database. /var/lib/pacman is bind-mounted per snapshot.
+fn copy_var_without_pacman_db(src_var: &str, dst_var: &str) -> Result<(), Error> {
+    DirBuilder::new().recursive(true).create(dst_var)?;
+    for entry in read_dir(src_var)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        let src_path = entry.path().to_string_lossy().into_owned();
+        if name_str == "lib" && entry.path().is_dir() {
+            let dst_lib = format!("{}/lib", dst_var);
+            DirBuilder::new().recursive(true).create(&dst_lib)?;
+            for sub in read_dir(entry.path())? {
+                let sub = sub?;
+                if sub.file_name().to_string_lossy() == "pacman" {
+                    continue;
+                }
+                let sub_path = sub.path().to_string_lossy().into_owned();
+                cp_reflink(sub_path.as_str(), &dst_lib)?;
+            }
+        } else {
+            cp_reflink(src_path.as_str(), dst_var)?;
+        }
+    }
+    Ok(())
+}
+
+// Keep /var/lib/pacman private for the active snapshot chroot even when /var
+// itself is mounted from the shared mutable store.
+fn setup_private_pacman_db(snapshot_chr: &str, source_var_subvol: &str) -> Result<(), Error> {
+    let source_db = format!("{}/lib/pacman", source_var_subvol);
+    let private_db = format!("{}/.dsnap-pacman", snapshot_chr);
+    if Path::new(&private_db).try_exists()? {
+        remove_dir_content(&private_db)?;
+    } else {
+        DirBuilder::new().recursive(true).create(&private_db)?;
+    }
+    if Path::new(&source_db).is_dir() {
+        cp_reflink(format!("{}/.", source_db), private_db.as_str())?;
+    }
+    DirBuilder::new().recursive(true).create(format!("{}/local", private_db))?;
+    DirBuilder::new().recursive(true).create(format!("{}/sync", private_db))?;
+    let target = format!("{}/var/lib/pacman", snapshot_chr);
+    DirBuilder::new().recursive(true).create(&target)?;
+    #[cfg(feature = "btrfs")]
+    mount(Some(private_db.as_str()), target.as_str(), Some("btrfs"),
+          MsFlags::MS_BIND, None::<&str>)?;
+    Ok(())
+}
+
+fn unmount_private_pacman_db(snapshot_chr: &str) -> Result<(), Error> {
+    let target = format!("{}/var/lib/pacman", snapshot_chr);
+    if Path::new(&target).try_exists()? && is_mounted(Path::new(&target))? {
+        umount_chroot(&target, MntFlags::MNT_DETACH, true).map_err(nix_io_error)?;
+    }
+    Ok(())
+}
+
 // Prepare snapshot to chroot directory to install or chroot into
 pub fn prepare(snapshot: &str) -> Result<(), Error> {
     chr_delete(snapshot)?;
@@ -3860,6 +3973,7 @@ pub fn prepare(snapshot: &str) -> Result<(), Error> {
                                                     }
                                                 }).filter(|dir| !dir.trim().is_empty()).collect()})
                                                 .unwrap_or_else(|| Vec::new());
+        let shared_var = has_shared_var(&mutable_dirs_shared);
 
     if !mutable_dirs.is_empty() {
         // Clean old mutable_dirs
@@ -3917,8 +4031,14 @@ pub fn prepare(snapshot: &str) -> Result<(), Error> {
                format!("{}/boot", snapshot_chr))?;
         cp_reflink(format!("/.snapshots/etc/etc-chr{}/.", snapshot),
                format!("{}/etc", snapshot_chr))?;
-        cp_reflink(format!("/.snapshots/var/var-chr{}/.", snapshot),
-               format!("{}/var", snapshot_chr))?;
+        let var_chr = format!("/.snapshots/var/var-chr{}", snapshot);
+        if shared_var {
+            copy_var_without_pacman_db(&var_chr, &format!("{}/var", snapshot_chr))?;
+            setup_private_pacman_db(&snapshot_chr, &var_chr)?;
+        } else {
+            cp_reflink(format!("{}/.", var_chr),
+                       format!("{}/var", snapshot_chr))?;
+        }
 
     // Copy dsnap related configurations
     if Path::new("/etc/systemd").try_exists()? {
@@ -3935,6 +4055,7 @@ pub fn prepare(snapshot: &str) -> Result<(), Error> {
         cache_copy(snapshot, true)?;
     }
 
+    dsnap_mount_resolv(&snapshot_chr)?;
     Ok(())
 }
 
@@ -4137,13 +4258,16 @@ pub fn rebuild_base() -> Result<(), Error> {
             "Snapshot 0 appears to be in use. If you're certain it's not in use, clear lock with 'dsnap unlock -s 0'."));
     } else {
         let snapshot = "0";
-        if rebuild_prep(snapshot).is_ok() {
-            post_transactions(snapshot)?;
-        } else {
-            chr_delete(snapshot)?;
-            return Err(Error::new(
-                ErrorKind::Other,
-                "Rebuild failed and changes discarded."));
+        match rebuild_prep(snapshot) {
+            Ok(()) => {
+                post_transactions(snapshot)?;
+            }
+            Err(e) => {
+                chr_delete(snapshot)?;
+                return Err(Error::new(
+                    ErrorKind::Other,
+                    format!("Rebuild failed and changes discarded: {}", e)));
+            }
         }
     }
     Ok(())
@@ -4168,6 +4292,7 @@ pub fn rebuild_prep(snapshot: &str) -> Result<(), Error> {
 
     // Ensure the chroot directory is a mountpoint before package operations
     dsnap_mounts(snapshot, "chr")?;
+    dsnap_mount_resolv(&snapshot_chr)?;
 
     // Copy old snapshot
     system_config(snapshot, &profconf)?;
@@ -4518,32 +4643,36 @@ pub fn snapshot_config_edit(snapshot: &str) -> Result<(), Error> {
         // Edit dsnap config
         prepare(snapshot)?;
         let path = format!("/.snapshots/rootfs/snapshot-chr{}/etc/dsnap/dsnap.conf", snapshot);
-        run_editor(&path)?;
+        let run = (|| -> Result<(), Error> {
+            // edit-config keeps the strict rule: only an absolute trusted editor path.
+            run_editor(&path, false)?;
 
-        // Reject aur::True before committing when paru cannot run in the
-        // target snapshot.
-        #[cfg(feature = "pacman")]
-        {
-            let valid = SnapshotConfig::load_path(&path)
-                .and_then(|config| {
-                    if config.aur {
-                        ensure_aur_usable(snapshot)
-                    } else {
-                        Ok(())
-                    }
-                });
-            if let Err(err) = valid {
-                let teardown = hollow_teardown(snapshot);
-                let cleanup = chr_delete(snapshot);
-                teardown?;
-                cleanup?;
-                return Err(err);
+            // Reject aur::True before committing when paru cannot run in the
+            // target snapshot.
+            #[cfg(feature = "pacman")]
+            {
+                SnapshotConfig::load_path(&path)
+                    .and_then(|config| {
+                        if config.aur {
+                            ensure_aur_usable(snapshot)
+                        } else {
+                            Ok(())
+                        }
+                    })?;
             }
-        }
 
-        // Commit the edit to etc-N and clean up the chroot, otherwise the
-        // edit is silently discarded by the next prepare()
-        post_transactions(snapshot)?;
+            // Commit the edit to etc-N and clean up the chroot, otherwise the
+            // edit is silently discarded by the next prepare()
+            post_transactions(snapshot)?;
+            Ok(())
+        })();
+        if let Err(err) = run {
+            let teardown = hollow_teardown(snapshot);
+            let cleanup = chr_delete(snapshot);
+            teardown?;
+            cleanup?;
+            return Err(err);
+        }
     }
     Ok(())
 }
@@ -4651,8 +4780,8 @@ pub fn snapshot_diff(snapshot1: &str, snapshot2: &str) -> Result<(), Error> {
                               format!("Snapshot {} not found.", snapshot2)));
 
     } else {
-        let snap1_pkgs = pkg_list(snapshot1, "")?;
-        let snap2_pkgs = pkg_list(snapshot2, "")?;
+        let snap1_pkgs = pkg_list(snapshot1, "chr")?;
+        let snap2_pkgs = pkg_list(snapshot2, "chr")?;
 
         // Collect the missing packages names
         let mut missing_pkgs: Vec<String> = Vec::new();
@@ -4701,7 +4830,7 @@ pub fn snapshot_profile_edit(snapshot: &str) -> Result<(), Error> {
 
         // Launch editor
         run_editor(&format!("/.snapshots/rootfs/snapshot-chr{}/etc/dsnap/profile",
-                            snapshot))?;
+                            snapshot), true)?;
 
         if check_profile(snapshot).is_err() {
             chr_delete(snapshot)?;
@@ -4793,10 +4922,10 @@ fn parse_date_header(response_headers: &str) -> Result<NaiveDateTime, Error> {
     // HTTP date headers look like "date: Tue, 17 Nov 2026 13:07:43 GMT"
     // and are always in GMT (RFC 7231).
     let date_str: Vec<&str> = date_header.split_whitespace().collect();
-    if date_str.len() < 7 {
+    if date_str.len() < 6 {
         return Err(Error::new(ErrorKind::Other, "Malformed date header."));
     }
-    let value = date_str[2..7].join(" ");
+    let value = date_str[2..6].join(" ");
     NaiveDateTime::parse_from_str(&value, "%d %b %Y %H:%M:%S")
         .map_err(|e| Error::new(ErrorKind::InvalidData, format!("Invalid date header: {}", e)))
 }

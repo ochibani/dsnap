@@ -12,7 +12,6 @@ use std::io::{Error, ErrorKind, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
-use tempfile::TempDir;
 use users::get_user_by_name;
 use users::os::unix::UserExt;
 
@@ -153,11 +152,12 @@ pub fn auto_upgrade(snapshot: &str) -> Result<(), Error> {
 
 // Reinstall base packages in snapshot
 pub fn bootstrap(snapshot: &str) -> Result<(), Error> {
-    // tmp database
-    let tmp_db = TempDir::new_in("/.snapshots/tmp/")?;
-
-    let dbpath = tmp_db.path().to_string_lossy();
     let target_path = format!("/.snapshots/rootfs/snapshot-chr{}", snapshot);
+    // Keep the package database in the target snapshot so the chroot can
+    // resolve and install profile packages after bootstrap.
+    let target_db = format!("{}/var/lib/pacman", target_path);
+    std::fs::create_dir_all(&target_db)?;
+    let dbpath = target_db;
     let excode = Command::new("pacman")
         .arg(format!("--dbpath={}", dbpath))
         .arg("-r").arg(&target_path)
@@ -168,25 +168,30 @@ pub fn bootstrap(snapshot: &str) -> Result<(), Error> {
                               format!("Failed to install base packages in snapshot {} chroot.", snapshot)));
     }
 
-    let paru_args = format!("paru --dbpath {} -r {} -Sy --noconfirm --overwrite '*' distro-snapper",
-                            dbpath, target_path);
-    let paru_install = Command::new("su")
-        .arg("aur")
-        .arg("-c")
-        .arg(paru_args)
+    // Prefer the configured pacman repositories (for example the OBS repo
+    // written by the installer). Fall back to the AUR helper only when the
+    // package is not available from a repository and paru exists.
+    let pacman_install = Command::new("pacman")
+        .arg(format!("--dbpath={}", dbpath))
+        .arg("-r").arg(&target_path)
+        .args(["-Sy", "--noconfirm", "--overwrite", "*", "distro-snapper"])
         .status()?;
-    if !paru_install.success() {
-        return Err(Error::new(ErrorKind::Other,
-                              format!("Failed to install distro-snapper package in snapshot {} chroot.", snapshot)));
+    if !pacman_install.success() {
+        let paru_args = format!("paru --dbpath {} -r {} -Sy --noconfirm --overwrite '*' distro-snapper",
+                                dbpath, target_path);
+        let paru_install = Command::new("su")
+            .arg("aur")
+            .arg("-c")
+            .arg(paru_args)
+            .status()?;
+        if !paru_install.success() {
+            return Err(Error::new(ErrorKind::Other,
+                                  format!("Failed to install distro-snapper package in snapshot {} chroot.", snapshot)));
+        }
     }
 
-    // Copy pacman database from tmp
-    remove_dir_content(&format!("/.snapshots/rootfs/snapshot-chr{}/var/lib/pacman", snapshot))?;
-    cp_reflink(format!("{}/.", tmp_db.path().to_string_lossy()),
-               format!("/.snapshots/rootfs/snapshot-chr{}/var/lib/pacman", snapshot))?;
     Ok(())
 }
-
 // Copy cache of downloaded packages to shared
 pub fn cache_copy(snapshot: &str, prepare: bool) -> Result<(), Error> {
     let tmp = get_tmp();
@@ -276,12 +281,44 @@ pub fn fix_package_db(snapshot: &str) -> Result<(), Error> {
             if Path::new(&sync_dir).is_dir() && read_dir(&sync_dir)?.count() > 0 {
                 remove_dir_content(&sync_dir)?;
             }
-            cmds.push(vec!["pacman".into(), "-Syy".into()]);
-            cmds.push(vec!["gpg".into(), "--refresh-keys".into()]);
             cmds.push(vec!["pacman-key".into(), "--init".into()]);
             cmds.push(vec!["pacman-key".into(), "--populate".into(), "archlinux".into()]);
+            // Re-import repository signing keys installed under /etc/pacman.d.
+            if let Some(pacman_d) = Path::new(&etc_gnupg).parent() {
+                if let Ok(entries) = read_dir(pacman_d) {
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        if path.extension().and_then(|e| e.to_str()) == Some("key") {
+                            if let Ok(out) = Command::new("gpg")
+                                .args(["--with-colons", "--show-keys"])
+                                .arg(&path)
+                                .output()
+                            {
+                                if out.status.success() {
+                                    let text = String::from_utf8_lossy(&out.stdout);
+                                    if let Some(fpr) = text.lines().find_map(|line| {
+                                        let mut parts = line.split(':');
+                                        if parts.next() == Some("fpr") {
+                                            parts.nth(8).map(|s| s.to_string())
+                                        } else {
+                                            None
+                                        }
+                                    }) {
+                                        let name = path.file_name().unwrap_or_default().to_string_lossy();
+                                        cmds.push(vec!["pacman-key".into(), "--add".into(),
+                                                       format!("/etc/pacman.d/{}", name)]);
+                                        cmds.push(vec!["pacman-key".into(), "--lsign-key".into(), fpr]);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            cmds.push(vec!["gpg".into(), "--refresh-keys".into()]);
             cmds.push(vec!["pacman".into(), "-Syvv".into(), "--noconfirm".into(),
                            "archlinux-keyring".into()]);
+            cmds.push(vec!["pacman".into(), "-Syy".into()]);
         } else {
             if Path::new("/etc/pacman.d/gnupg").is_dir()
                 && read_dir("/etc/pacman.d/gnupg")?.count() > 0 {
@@ -295,10 +332,10 @@ pub fn fix_package_db(snapshot: &str) -> Result<(), Error> {
                 && read_dir("/var/lib/pacman/sync")?.count() > 0 {
                 remove_dir_content("/var/lib/pacman/sync")?;
             }
-            cmds.push(vec!["sudo".into(), "-u".into(), username.clone(),
-                           "gpg".into(), "--refresh-keys".into()]);
             cmds.push(vec!["pacman-key".into(), "--init".into()]);
             cmds.push(vec!["pacman-key".into(), "--populate".into(), "archlinux".into()]);
+            cmds.push(vec!["sudo".into(), "-u".into(), username.clone(),
+                           "gpg".into(), "--refresh-keys".into()]);
         }
         for cmd in cmds {
             let mut command = if run_chroot {
@@ -406,7 +443,7 @@ pub fn install_package_helper(snapshot:&str, pkgs: &Vec<String>, noconfirm: bool
             }
         } else if !aur_check(snapshot)? {
             return Err(Error::new(ErrorKind::NotFound,
-                                  "Please enable AUR."));
+                                  format!("Package '{}' is not in the configured repositories, and AUR is not enabled.", pkg)));
         }
     }
     Ok(())
@@ -450,7 +487,7 @@ pub fn install_package_helper_chroot(snapshot:&str, pkgs: &Vec<String>, noconfir
             }
         } else if !aur_check(snapshot)? {
             return Err(Error::new(ErrorKind::NotFound,
-                                  "Please enable AUR."));
+                                  format!("Package '{}' is not in the configured repositories, and AUR is not enabled.", pkg)));
         }
     }
     Ok(())
@@ -502,7 +539,7 @@ pub fn install_package_helper_live(snapshot: &str, tmp: &str, pkgs: &Vec<String>
             // same error as the non-live helper instead of silently
             // succeeding
             return Err(Error::new(ErrorKind::NotFound,
-                                  "Please enable AUR."));
+                                  format!("Package '{}' is not in the configured repositories, and AUR is not enabled.", pkg)));
         }
     }
     Ok(())

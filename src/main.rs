@@ -85,6 +85,9 @@ fn sanitize_environment() {
 }
 
 fn main() -> ExitCode {
+    // Restore default SIGPIPE handling so piping output to commands like
+    // `head` exits quietly instead of panicking on EPIPE.
+    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL); }
     sanitize_environment();
     if !Uid::effective().is_root() {
         fail!("sudo/doas is required to run dsnap!");

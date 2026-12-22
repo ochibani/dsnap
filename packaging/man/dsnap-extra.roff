@@ -74,7 +74,12 @@ paths are reserved exclusively before they are written.
 External helpers are resolved through a fixed trusted PATH, and variables that
 could alter helper execution are removed before dsnap spawns them. A custom
 .B EDITOR
-must be an absolute path to a root-owned executable in trusted directories.
+must point to a root-owned executable in trusted directories that is not
+writable by group or others. For
+.B edit-config
+it must be an absolute path.
+.B edit-profile
+also accepts a bare command name, resolved only from fixed trusted directories.
 .PP
 Shells and commands entered through dsnap run in a private mount namespace,
 prefer

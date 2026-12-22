@@ -88,16 +88,30 @@ pub fn fix_fstab_snapshot_paths(path: &str, from: &str, to: &str) -> Result<(), 
     atomic_write(Path::new(path), &updated)
 }
 
-fn replace_recovery_snapshot_paths(entry: &str, source_dep: &str, target_dep: &str) -> String {
-    let mut candidates = vec![source_dep.to_string(), get_recovery_aux_tmp(source_dep)];
-    candidates.sort_by(|a, b| b.len().cmp(&a.len()));
-    for candidate in candidates {
-        let marker = format!("@.snapshots_linux/rootfs/snapshot-{}", candidate);
-        if entry.contains(&marker) {
-            return replace_snapshot_paths(entry, &candidate, target_dep);
+// Point every snapshot slot path in a GRUB menuentry at target_slot.
+fn replace_snapshot_slot_paths(content: &str, target_slot: &str) -> String {
+    let mut result = content.to_string();
+    for prefix in ["@.snapshots_linux/rootfs/snapshot-",
+                   "@.snapshots_linux/boot/boot-",
+                   "@.snapshots_linux/etc/etc-",
+                   "@.snapshots_linux/var/var-"] {
+        let mut out = String::new();
+        let mut rest = result.as_str();
+        while let Some(idx) = rest.find(prefix) {
+            out.push_str(&rest[..idx]);
+            let after = &rest[idx + prefix.len()..];
+            let end = after.char_indices()
+                           .find(|(_, ch)| !is_token_char(*ch))
+                           .map(|(i, _)| i)
+                           .unwrap_or(after.len());
+            out.push_str(prefix);
+            out.push_str(target_slot);
+            rest = &after[end..];
         }
+        out.push_str(rest);
+        result = out;
     }
-    entry.to_string()
+    result
 }
 
 // Replace the first quoted menuentry title while preserving quote style.
@@ -422,12 +436,15 @@ pub fn switch_recovery_tmp(snapshot: &str, target_snapshot: &str) -> Result<(), 
 
     // Change recovery tmp
     let updated_line = replace_menuentry_title(&gconf, RECOVERY_TITLE);
-    let modified_cfg_contents = replace_recovery_snapshot_paths(&updated_line, &source_dep, &target_dep);
+    let modified_cfg_contents = replace_snapshot_slot_paths(&updated_line, &target_dep);
 
     // Write the modified contents back to the file
     let mut cfg = String::new();
     File::open(&grub_cfg)?.read_to_string(&mut cfg)?;
-    cfg.push_str(&modified_cfg_contents);
+    if !cfg.ends_with('\n') {
+        cfg.push('\n');
+    }
+    cfg.push_str(&format!("\n{}\n", modified_cfg_contents));
     atomic_write(Path::new(&grub_cfg), &cfg)?;
 
     Ok(())
