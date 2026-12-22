@@ -1,6 +1,6 @@
 # Maintainer: Chibani <11yzyv86j@relay.firefox.com>
 pkgname=distro-snapper-profiles
-pkgver=0.1.0
+pkgver=0.1.0-1
 pkgrel=1
 pkgdesc="Desktop environment profiles for distro-snapper."
 url="https://github.com/ochibani/dsnap"

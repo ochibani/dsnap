@@ -1,6 +1,6 @@
 # Maintainer: Chibani <11yzyv86j@relay.firefox.com>
 pkgname=distro-snapper
-pkgver=0.1.0
+pkgver=0.1.0-1
 pkgrel=1
 pkgdesc="Manage immutable tree-shaped btrfs snapshots."
 url="https://github.com/ochibani/dsnap"
