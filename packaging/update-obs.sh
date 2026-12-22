@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 OBS="$ROOT/packaging/obs"
+OBS_PROFILES="$ROOT/packaging/obs-profiles"
 
 if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
   VERSION="${GITHUB_REF_NAME#v}"
@@ -22,7 +23,7 @@ if ! command -v "$CARGO" >/dev/null 2>&1 && [[ -x "$HOME/.cargo/bin/cargo" ]]; t
   CARGO="$HOME/.cargo/bin/cargo"
 fi
 
-mkdir -p "$OBS"
+mkdir -p "$OBS" "$OBS_PROFILES"
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
@@ -35,9 +36,23 @@ mkdir -p "$TMP/src/distro-snapper-$VERSION"
 git -C "$ROOT" archive "$REF" \
   | tar -x -C "$TMP/src/distro-snapper-$VERSION"
 rm -rf "$TMP/src/distro-snapper-$VERSION/packaging/obs"
+rm -rf "$TMP/src/distro-snapper-$VERSION/packaging/obs-profiles"
 tar -czf "$OBS/distro-snapper-$VERSION.tar.gz" \
   -C "$TMP/src" \
   "distro-snapper-$VERSION"
+
+# Source archive for the profiles package. It is data-only, so it does not
+# need the vendored Cargo sources.
+mkdir -p "$TMP/profiles-src/distro-snapper-profiles-$VERSION"
+git -C "$ROOT" archive "$REF" \
+  | tar -x -C "$TMP/profiles-src/distro-snapper-profiles-$VERSION"
+rm -rf "$TMP/profiles-src/distro-snapper-profiles-$VERSION/packaging/obs"
+rm -rf "$TMP/profiles-src/distro-snapper-profiles-$VERSION/packaging/obs-profiles"
+tar -czf "$OBS_PROFILES/distro-snapper-profiles-$VERSION.tar.gz" \
+  -C "$TMP/profiles-src" \
+  "distro-snapper-profiles-$VERSION"
+cp "$OBS_PROFILES/distro-snapper-profiles-$VERSION.tar.gz" \
+  "$OBS_PROFILES/distro-snapper-profiles_$VERSION.orig.tar.gz"
 
 # Vendored Cargo sources for offline OBS builds.
 (
@@ -101,20 +116,31 @@ find "$OBS" -maxdepth 1 -type f -name 'cargo-vendor-*.tar.xz' \
 find "$OBS" -maxdepth 1 -type f -name 'distro-snapper_*.orig.tar.gz' \
   ! -name "distro-snapper_$VERSION.orig.tar.gz" -delete
 
+find "$OBS_PROFILES" -maxdepth 1 -type f -name 'distro-snapper-profiles-*.tar.gz' \
+  ! -name "distro-snapper-profiles-$VERSION.tar.gz" -delete
+
+find "$OBS_PROFILES" -maxdepth 1 -type f -name 'distro-snapper-profiles_*.orig.tar.gz' \
+  ! -name "distro-snapper-profiles_$VERSION.orig.tar.gz" -delete
+
 # The canonical PKGBUILD is OBS-safe and lives at the package root.
 if [[ "${SYNC_PKGBUILD:-1}" == "1" ]]; then
   cp "$ROOT/packaging/PKGBUILD" "$OBS/PKGBUILD"
+  cp "$ROOT/packaging/profiles/PKGBUILD" "$OBS_PROFILES/PKGBUILD"
 fi
 
 # New release: reset Arch pkgver/pkgrel.
-if [[ "${GITHUB_REF_TYPE:-}" == "tag" && -f "$OBS/PKGBUILD" ]]; then
-  sed -i "s/^pkgver=.*/pkgver=$VERSION/" "$OBS/PKGBUILD"
-  sed -i 's/^pkgrel=.*/pkgrel=1/' "$OBS/PKGBUILD"
+if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
+  for pkgbuild in "$OBS/PKGBUILD" "$OBS_PROFILES/PKGBUILD"; do
+    [[ -f "$pkgbuild" ]] || continue
+    sed -i "s/^pkgver=.*/pkgver=$VERSION/" "$pkgbuild"
+    sed -i 's/^pkgrel=.*/pkgrel=1/' "$pkgbuild"
+  done
 fi
 
 # Debian files use OBS debtransform names at the package root.
 for f in changelog control copyright rules; do
   cp "$ROOT/packaging/debian/$f" "$OBS/debian.$f"
+  cp "$ROOT/packaging/profiles/debian/$f" "$OBS_PROFILES/debian.$f"
 done
 
 # Preserve the Debian revision on content-only updates; reset on release tags.
@@ -135,4 +161,23 @@ Homepage: https://github.com/ochibani/dsnap
 Standards-Version: 4.7.0
 Build-Depends: debhelper-compat (= 13), cargo, rustc, python3, pkg-config, libssl-dev, libcurl4-openssl-dev, libpython3-dev, file
 DEBTRANSFORM-TAR: distro-snapper_$VERSION.orig.tar.gz
+EOF
+
+PROFILES_REV=1
+if [[ "${GITHUB_REF_TYPE:-}" != "tag" && -f "$OBS_PROFILES/distro-snapper-profiles.dsc" ]]; then
+  current=$(sed -n 's/^Version: *[^ -]*-\([0-9]\+\).*/\1/p' "$OBS_PROFILES/distro-snapper-profiles.dsc" | head -n1)
+  [[ -n "$current" ]] && PROFILES_REV="$current"
+fi
+
+cat > "$OBS_PROFILES/distro-snapper-profiles.dsc" <<EOF
+Format: 3.0 (quilt)
+Source: distro-snapper-profiles
+Version: $VERSION-$PROFILES_REV
+Binary: distro-snapper-profiles
+Maintainer: Chibani <11yzyv86j@relay.firefox.com>
+Architecture: all
+Homepage: https://github.com/ochibani/dsnap
+Standards-Version: 4.7.0
+Build-Depends: debhelper-compat (= 13)
+DEBTRANSFORM-TAR: distro-snapper-profiles_$VERSION.orig.tar.gz
 EOF

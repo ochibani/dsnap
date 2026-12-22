@@ -107,8 +107,9 @@ UUID=EFI /boot/efi vfat umask=0077 0 2
 The packages and a source build install the `dsnap` binary, systemd units,
 manpages and shell completions. They do not create the snapshot state under
 `/.snapshots/dsnap`, `/usr/share/dsnap/snap`, `/etc/dsnap/dsnap.conf` or
-`/etc/dsnap/profile`. Packaged builds only create the empty key and profile
-directories under `/etc/dsnap`.
+`/etc/dsnap/profile`. Packaged builds create the empty key and profile
+directories under `/etc/dsnap`; the recommended `distro-snapper-profiles`
+package installs the bundled desktop profiles under `/usr/share/dsnap/profiles`.
 
 This section creates those files by hand. It assumes the Btrfs layout from
 [Hard requirements](#hard-requirements) is already in place:

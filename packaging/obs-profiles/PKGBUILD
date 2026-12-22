@@ -1,0 +1,44 @@
+# Maintainer: Chibani <11yzyv86j@relay.firefox.com>
+pkgname=distro-snapper-profiles
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Desktop environment profiles for distro-snapper."
+url="https://github.com/ochibani/dsnap"
+arch=("any")
+license=("AGPL-3.0-only")
+depends=()
+provides=("distro-snapper-profiles")
+conflicts=("distro-snapper-profiles-git")
+
+_srcdir() {
+  local candidate
+  for candidate in \
+    "$srcdir/distro-snapper-profiles-$pkgver" \
+    "$srcdir/distro-snapper-$pkgver" \
+    "$srcdir/dsnap-$pkgver" \
+    "$srcdir/$pkgname-$pkgver"; do
+    if [[ -d "$candidate" ]]; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+if [[ -f "distro-snapper-profiles-$pkgver.tar.gz" ]]; then
+  source=("distro-snapper-profiles-$pkgver.tar.gz")
+  sha512sums=('SKIP')
+else
+  source=("https://github.com/ochibani/dsnap/archive/refs/tags/v$pkgver.tar.gz")
+  sha512sums=('SKIP')
+fi
+
+package() {
+  local src
+  src=$(_srcdir)
+  cd "$src"
+
+  install -d -m755 "$pkgdir/usr/share/dsnap/profiles"
+  cp -a profiles/. "$pkgdir/usr/share/dsnap/profiles/"
+  chmod -R u=rwX,go=rX "$pkgdir/usr/share/dsnap/profiles"
+}

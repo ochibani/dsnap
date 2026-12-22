@@ -25,6 +25,7 @@ Requires:       efibootmgr
 Requires:       gnupg2
 Requires:       python3
 Requires:       python3-anytree
+Recommends:     distro-snapper-profiles
 Recommends:     systemd
 
 %global _description %{expand:

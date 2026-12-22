@@ -1,0 +1,35 @@
+# dsnap profile for Xfce4 on debian.
+# Package lists are synchronized with dinstaller.
+
+[system-packages]
+systemd
+systemd-sysv
+init
+linux-image-amd64
+firmware-linux
+firmware-iwlwifi
+firmware-misc-nonfree
+dbus
+network-manager
+sudo
+vim
+locales
+grub-efi-amd64
+btrfs-progs
+man-db
+manpages
+
+# Additional packages installed with this profile.
+[profile-packages]
+task-xfce-desktop
+lightdm-gtk-greeter
+network-manager-gnome
+
+# Services that must stay enabled.
+[enable-services]
+
+# Setup commands run after packages and enable-services are applied.
+[install-commands]
+
+# Cleanup commands run when this profile is uninstalled.
+[uninstall-commands]

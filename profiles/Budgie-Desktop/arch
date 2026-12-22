@@ -1,0 +1,61 @@
+# dsnap profile for Budgie-Desktop on arch.
+# Package lists are synchronized with dinstaller.
+
+[system-packages]
+base
+base-devel
+btrfs-progs
+cryptsetup
+device-mapper
+dhcpcd
+diffutils
+dosfstools
+e2fsprogs
+efibootmgr
+exfatprogs
+f2fs-tools
+grub
+inetutils
+iptables-nft
+jfsutils
+less
+linux
+linux-firmware
+logrotate
+lsb-release
+lvm2
+man-db
+man-pages
+mdadm
+mkinitcpio
+netctl
+networkmanager
+os-prober
+perl
+python
+s-nail
+sudo
+sysfsutils
+texinfo
+usbutils
+which
+xfsprogs
+vim
+
+# Additional packages installed with this profile.
+[profile-packages]
+budgie
+firefox
+cosmic-store
+lightdm-gtk-greeter
+gnome-terminal
+vlc
+
+# Services that must stay enabled.
+[enable-services]
+
+# Setup commands run after packages and enable-services are applied.
+[install-commands]
+
+# Cleanup commands run when this profile is uninstalled.
+[uninstall-commands]

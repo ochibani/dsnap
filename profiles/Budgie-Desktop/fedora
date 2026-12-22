@@ -1,0 +1,33 @@
+# dsnap profile for Budgie-Desktop on fedora.
+# Package lists are synchronized with dinstaller.
+
+[system-packages]
+@core
+kernel
+kernel-modules
+grub2-efi-ia32
+grub2-efi-ia32-modules
+grub2-efi-x64-modules
+shim-x64
+efibootmgr
+systemd
+NetworkManager
+sudo
+vim-minimal
+glibc-langpack-en
+btrfs-progs
+man-pages
+
+# Additional packages installed with this profile.
+[profile-packages]
+budgie-desktop
+lightdm-gtk
+
+# Services that must stay enabled.
+[enable-services]
+
+# Setup commands run after packages and enable-services are applied.
+[install-commands]
+
+# Cleanup commands run when this profile is uninstalled.
+[uninstall-commands]

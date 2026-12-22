@@ -1,0 +1,14 @@
+Source: distro-snapper-profiles
+Section: utils
+Priority: optional
+Maintainer: Chibani <11yzyv86j@relay.firefox.com>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.7.0
+Homepage: https://github.com/ochibani/dsnap
+Rules-Requires-Root: no
+
+Package: distro-snapper-profiles
+Architecture: all
+Depends: ${misc:Depends}
+Description: Desktop environment profiles for distro-snapper
+ Bundled dsnap profiles for Arch, Debian and Fedora desktop environments.

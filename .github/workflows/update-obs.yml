@@ -9,8 +9,10 @@ on:
     paths:
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'profiles/**'
       - 'packaging/PKGBUILD'
       - 'packaging/debian/**'
+      - 'packaging/profiles/**'
       - 'packaging/update-obs.sh'
       - '.github/workflows/update-obs.yml'
 
@@ -52,7 +54,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git add -f packaging/obs
+          git add -f packaging/obs packaging/obs-profiles
 
           if git diff --cached --quiet; then
             echo "No OBS changes"

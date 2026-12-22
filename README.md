@@ -141,6 +141,11 @@ Run the commands separately as shown. Do not replace the first newline with
 `&`, because that would send the clone operation to the background instead of
 waiting for it to finish.
 
+The recommended `distro-snapper-profiles` package installs bundled profiles for
+desktop environments under `/usr/share/dsnap/profiles`. Install one, for
+example `sudo dsnap install -s 1 -P KDE-Desktop`, to add its package list and
+setup commands to a snapshot.
+
 Skip this step only if your installer already created and deployed snapshot 1.
 
 <a id="build-from-source"></a>

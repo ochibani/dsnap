@@ -19,6 +19,7 @@ Rules-Requires-Root: no
 Package: distro-snapper
 Architecture: any
 Depends: ${shlibs:Depends}, ${misc:Depends}, btrfs-progs, curl, efibootmgr, gnupg, python3-anytree
+Recommends: distro-snapper-profiles
 Suggests: systemd
 Description: Manage immutable tree-shaped btrfs snapshots
  dsnap manages tree-shaped btrfs snapshot layouts, letting a system be

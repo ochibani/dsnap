@@ -44,7 +44,7 @@ Badges:
 | Command | What it does | Example |
 | --- | --- | --- |
 | `install` | Installs packages or profiles. | `sudo dsnap install -s 3 -p vim git` |
-| `install` profile | Installs a bundled profile. | `sudo dsnap install -s 3 -P desktop-gnome` |
+| `install` profile | Installs a bundled profile. | `sudo dsnap install -s 3 -P KDE-Desktop` |
 | `uninstall` | Removes packages or profiles. | `sudo dsnap uninstall -s 3 -p vim` |
 | `upgrade` | Upgrades packages in a snapshot. | `sudo dsnap upgrade -s 3 -y` |
 | `auto-upgrade` | Noninteractive upgrade path. | `sudo dsnap auto-upgrade -s 3` |

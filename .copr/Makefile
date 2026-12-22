@@ -1,8 +1,8 @@
-NAME := distro-snapper
 THIS_MAKEFILE := $(abspath $(lastword $(MAKEFILE_LIST)))
 REPO_ROOT := $(abspath $(dir $(THIS_MAKEFILE))/..)
-SPEC_DEFAULT := $(REPO_ROOT)/packaging/rpm/$(NAME).spec
+SPEC_DEFAULT := $(REPO_ROOT)/packaging/rpm/distro-snapper.spec
 SPEC := $(if $(spec),$(spec),$(SPEC_DEFAULT))
+NAME ?= $(basename $(notdir $(SPEC)))
 VERSION := $(shell awk '/^Version:/{print $$2}' $(SPEC))
 BUILDROOT := $(shell mktemp -d)
 SOURCES := $(BUILDROOT)/SOURCES
