@@ -11,6 +11,7 @@ makedepends=("cargo" "pkgconf" "curl" "openssl" "python")
 optdepends=("grub" "systemd" "paru: AUR package support" "distro-snapper-profiles: bundled desktop environment profiles")
 provides=("distro-snapper")
 conflicts=("distro-snapper-git")
+options=("!lto")
 
 _srcdir() {
   if [[ -d "$srcdir/distro-snapper-$pkgver" ]]; then
