@@ -1,0 +1,15 @@
+#!/usr/bin/make -f
+
+%:
+	dh $@
+
+override_dh_auto_configure:
+
+override_dh_auto_build:
+
+override_dh_auto_test:
+
+override_dh_auto_install:
+	install -d -m755 debian/distro-snapper-profiles/usr/share/dsnap/profiles
+	cp -a profiles/. debian/distro-snapper-profiles/usr/share/dsnap/profiles/
+	chmod -R u=rwX,go=rX debian/distro-snapper-profiles/usr/share/dsnap/profiles
