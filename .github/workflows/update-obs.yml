@@ -1,0 +1,83 @@
+name: Update OBS packaging artifacts
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-obs-packaging
+  cancel-in-progress: false
+
+jobs:
+  update:
+    name: Regenerate OBS artifacts
+    runs-on: ubuntu-latest
+    env:
+      OBS_REPO: ochibani/dsnap-obs
+
+    steps:
+      - name: Checkout dsnap
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Regenerate OBS files
+        env:
+          SYNC_PKGBUILD: "1"
+        run: bash ./packaging/update-obs.sh
+
+      - name: Publish dsnap-obs snapshot
+        env:
+          OBS_TOKEN: ${{ secrets.DSNAP_OBS_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${OBS_TOKEN}" ]; then
+            echo "Missing DSNAP_OBS_TOKEN repository secret." >&2
+            exit 1
+          fi
+
+          rm -rf obs-repo
+          git init -b main obs-repo
+          git -C obs-repo remote add origin \
+            "https://x-access-token:${OBS_TOKEN}@github.com/${OBS_REPO}.git"
+
+          # Preserve the generated repository's README and license when the
+          # remote already has a main branch. The remote is intentionally
+          # replaced by a single orphan snapshot commit below.
+          if git -C obs-repo fetch --depth=1 origin main; then
+            git -C obs-repo checkout FETCH_HEAD -- README.md LICENSE || true
+          fi
+
+          mkdir -p obs-repo/packaging
+          cp -a packaging/obs obs-repo/packaging/
+          cp -a packaging/obs-profiles obs-repo/packaging/
+          cp LICENSE obs-repo/LICENSE
+
+          if [ ! -f obs-repo/README.md ]; then
+            cat > obs-repo/README.md <<'EOF'
+          # dsnap-obs
+
+          Generated OBS packaging artifacts and source archives for
+          [dsnap](https://github.com/ochibani/dsnap).
+
+          Files here are generated automatically from `ochibani/dsnap`.
+          Do not edit this repository manually.
+          EOF
+          fi
+
+          git -C obs-repo config user.name "github-actions[bot]"
+          git -C obs-repo config user.email "github-actions[bot]@users.noreply.github.com"
+          git -C obs-repo add -A
+          git -C obs-repo commit -m "Update OBS packaging artifacts from ${GITHUB_SHA}"
+          git -C obs-repo push --force origin HEAD:main
